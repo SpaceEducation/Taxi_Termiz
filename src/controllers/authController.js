@@ -69,7 +69,12 @@ export async function authTelegram(req, res) {
 }
 
 export async function registerDriver(req, res) {
-  const telegramUser = await verifyRequest(req, 'driver');
+  let telegramUser;
+  try {
+    telegramUser = await verifyRequest(req, 'driver');
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
   const { firstName, lastName, phone, carModel, carNumber, carColor, totalSeats } = req.body || {};
   const values = [firstName, lastName, phone, carModel, carNumber, carColor];
   if (values.some((value) => !String(value || '').trim())) {
@@ -104,7 +109,12 @@ export async function registerDriver(req, res) {
 }
 
 export async function registerPassenger(req, res) {
-  const telegramUser = await verifyRequest(req, 'passenger');
+  let telegramUser;
+  try {
+    telegramUser = await verifyRequest(req, 'passenger');
+  } catch (error) {
+    return res.status(error.status || 500).json({ success: false, message: error.message });
+  }
   const { firstName, lastName, phone } = req.body || {};
   if (!String(firstName || '').trim() || !String(lastName || '').trim() || !String(phone || '').trim()) {
     return res.status(400).json({ success: false, message: 'Ism, familiya va telefon majburiy' });

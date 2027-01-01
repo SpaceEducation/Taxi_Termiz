@@ -22,7 +22,12 @@ app.set('trust proxy', 1);
 app.use(cors({
   origin(origin, callback) {
     if (!origin) return callback(null, true);
-    if (env.allowedOrigins.length === 0 || env.allowedOrigins.includes(origin)) return callback(null, true);
+    let originUrl;
+    try { originUrl = new URL(origin); } catch { return callback(new Error('CORS origin format noto‘g‘ri')); }
+    const isTelegramOrigin = originUrl.hostname === 'web.telegram.org' || originUrl.hostname.endsWith('.telegram.org');
+    const isVercelOrigin = originUrl.hostname.endsWith('.vercel.app');
+    const isConfigured = env.allowedOrigins.length === 0 || env.allowedOrigins.includes(origin);
+    if (isTelegramOrigin || isVercelOrigin || isConfigured) return callback(null, true);
     callback(new Error('CORS domeni ruxsat etilmagan'));
   },
   credentials: true
@@ -51,6 +56,10 @@ app.get('/api/health', async (req, res) => {
     success: database === 'connected',
     service: 'TAXIBOT',
     database,
+    taxiBotConfigured: Boolean(env.taxiBotToken),
+    clientBotConfigured: Boolean(env.clientBotToken),
+    taxiWebhookConfigured: Boolean(env.taxiWebhookUrl),
+    clientWebhookConfigured: Boolean(env.clientWebhookUrl),
     timestamp: new Date().toISOString()
   });
 });
