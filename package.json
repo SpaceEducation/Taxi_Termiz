@@ -1,0 +1,27 @@
+{
+  "name": "taxibot-surxondaryo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "webhook:set": "node scripts/set-webhooks.js",
+    "webhook:check": "node scripts/check-webhooks.js",
+    "webhook:delete": "node scripts/delete-webhooks.js",
+    "bot:setup": "node scripts/setup-bot-menus.js",
+    "check": "node --check api/index.js && node --check src/server.js",
+    "routes:seed": "node scripts/seed-routes.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "mongoose": "^8.9.5",
+    "zod": "^3.24.1"
+  }
+}
