@@ -124,6 +124,7 @@ async function createOrder() {
   try {
     const data = await apiRequest('/api/orders', { method: 'POST', role: 'passenger', body: { routeId, fromStop, toStop, seats } });
     toast(`Buyurtma yaratildi: ${data.order.status}`);
+    beginPassengerOrdersPolling();
   } catch (error) {
     toast(error.message);
   }
@@ -141,6 +142,7 @@ async function registerPassenger(event) {
     await apiRequest('/api/passenger/register', { method: 'POST', role: 'passenger', body });
     showMain();
     await loadRoutes();
+    beginPassengerOrdersPolling();
     toast('Ro‘yxatdan o‘tish muvaffaqiyatli');
   } catch (error) {
     errorEl.textContent = error.message;
@@ -149,6 +151,30 @@ async function registerPassenger(event) {
     button.disabled = false;
     button.textContent = 'Ro‘yxatdan o‘tish';
   }
+}
+
+let passengerOrdersTimer = null;
+
+async function loadPassengerOrders() {
+  try {
+    const data = await apiRequest('/api/orders/my', { role: 'passenger' });
+    const list = document.querySelector('#passengerOrdersList');
+    if (!data.orders?.length) {
+      list.innerHTML = '<p class="status">Buyurtmalar yo‘q</p>';
+      return;
+    }
+    list.innerHTML = data.orders.map((order) => {
+      const statusText = { pending: 'Haydovchi izlanmoqda', accepted: 'Haydovchi qabul qildi', in_progress: 'Yo‘lga chiqildi', completed: 'Yakunlandi', cancelled: 'Bekor qilindi' }[order.status] || order.status;
+      const driverName = order.driverId?.userId?.fullName || order.driverId?.carNumber || '';
+      return `<div class="order-row"><div><strong>${statusText}</strong><div class="status">${driverName}</div></div><span class="badge">${order.seats} o‘rin</span></div>`;
+    }).join('');
+  } catch (error) { toast(error.message); }
+}
+
+function beginPassengerOrdersPolling() {
+  if (passengerOrdersTimer) clearInterval(passengerOrdersTimer);
+  loadPassengerOrders();
+  passengerOrdersTimer = setInterval(loadPassengerOrders, 5000);
 }
 
 document.querySelector('#passengerRegistrationForm').addEventListener('submit', registerPassenger);
@@ -165,6 +191,7 @@ document.querySelector('#findDriversBtn').addEventListener('click', findDrivers)
     if (auth.registered) {
       showMain();
       await loadRoutes();
+      beginPassengerOrdersPolling();
     } else {
       showRegistration();
       const parts = (auth.user?.fullName || '').split(/\s+/);

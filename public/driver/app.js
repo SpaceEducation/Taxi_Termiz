@@ -18,6 +18,8 @@ const toast = (text) => {
 const map = createTaxiMap('map', TAXIBOT_CONFIG.mapCenter, TAXIBOT_CONFIG.mapZoom);
 let routes = [];
 let watchId = null;
+let currentLocationMarker = null;
+let ordersTimer = null;
 
 function showMain() {
   loadingScreen.hidden = true;
@@ -96,6 +98,7 @@ async function restoreRoute() {
     if (data.activeRoute) {
       document.querySelector('#statusBadge').textContent = 'Faol';
       startGps();
+      beginOrdersPolling();
     }
   } catch (error) {
     toast(error.message);
@@ -109,7 +112,10 @@ function startGps() {
     if (pos.coords.accuracy > TAXIBOT_CONFIG.gpsMaximumAccuracy) return;
     try {
       await apiRequest('/api/location', { method: 'POST', role: 'driver', body: { latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy: pos.coords.accuracy, timestamp: pos.timestamp } });
-      map.setView([pos.coords.latitude, pos.coords.longitude], 14);
+      const point = [pos.coords.latitude, pos.coords.longitude];
+      map.setView(point, 14);
+      if (currentLocationMarker) currentLocationMarker.setLatLng(point);
+      else currentLocationMarker = L.circleMarker(point, { radius: 8, color: '#171717', fillColor: '#f5b700', fillOpacity: 1 }).addTo(map).bindPopup('Sizning joriy joylashuvingiz');
     } catch (error) { toast(error.message); }
   }, () => toast('GPS ruxsatini berin'), { enableHighAccuracy: true, maximumAge: TAXIBOT_CONFIG.gpsMaximumAgeMs, timeout: 15000 });
 }
@@ -124,6 +130,7 @@ async function startRoute() {
     await apiRequest('/api/driver/start-route', { method: 'POST', role: 'driver', body: { routeId, fromStopIndex, toStopIndex, seats, pickupAlongRoute: document.querySelector('#pickupInput').checked } });
     document.querySelector('#statusBadge').textContent = 'Faol';
     startGps();
+    beginOrdersPolling();
     toast('Yo‘nalish boshlandi');
   } catch (error) { toast(error.message); }
 }
@@ -135,6 +142,12 @@ async function endRoute() {
     watchId = null;
     document.querySelector('#statusBadge').textContent = 'Offline';
     toast('Yo‘nalish yakunlandi');
+    if (ordersTimer) clearInterval(ordersTimer);
+    ordersTimer = null;
+    if (currentLocationMarker) {
+      map.removeLayer(currentLocationMarker);
+      currentLocationMarker = null;
+    }
   } catch (error) { toast(error.message); }
 }
 
@@ -169,6 +182,36 @@ async function registerDriver(event) {
     button.disabled = false;
     button.textContent = 'Ro‘yxatdan o‘tish';
   }
+}
+
+async function loadOrders() {
+  try {
+    const data = await apiRequest('/api/orders/my', { role: 'driver' });
+    const list = document.querySelector('#ordersList');
+    if (!data.orders?.length) {
+      list.innerHTML = '<p class="status">Mos buyurtmalar yo‘q</p>';
+      return;
+    }
+    list.innerHTML = data.orders.map((order) => {
+      const passengerName = order.passengerId?.fullName || 'Yo‘lovchi';
+      return `<div class="order-row"><div><strong>${passengerName}</strong><div class="status">${order.seats} yo‘lovchi · ${order.status}</div></div><button class="primary order-accept" data-order-id="${order._id}" style="width:130px">Qabul qilish</button></div>`;
+    }).join('');
+    for (const button of list.querySelectorAll('.order-accept')) {
+      button.addEventListener('click', async () => {
+        try {
+          await apiRequest(`/api/orders/${button.dataset.orderId}/accept`, { method: 'POST', role: 'driver' });
+          toast('Buyurtma qabul qilindi');
+          await loadOrders();
+        } catch (error) { toast(error.message); }
+      });
+    }
+  } catch (error) { toast(error.message); }
+}
+
+function beginOrdersPolling() {
+  if (ordersTimer) clearInterval(ordersTimer);
+  loadOrders();
+  ordersTimer = setInterval(loadOrders, 5000);
 }
 
 for (const button of document.querySelectorAll('.bottom-nav button')) {

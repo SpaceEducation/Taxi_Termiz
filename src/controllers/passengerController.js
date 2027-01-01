@@ -34,7 +34,11 @@ export async function getNearbyDrivers(req, res) {
 
   const matched = drivers.filter((driver) => {
     if (driver.fromStopIndex == null || driver.toStopIndex == null) return false;
-    return overlaps(driver.fromStopIndex, driver.toStopIndex, fromStop, toStop);
+    const driverMin = Math.min(driver.fromStopIndex, driver.toStopIndex);
+    const driverMax = Math.max(driver.fromStopIndex, driver.toStopIndex);
+    const passengerMin = Math.min(fromStop, toStop);
+    const passengerMax = Math.max(fromStop, toStop);
+    return passengerMin >= driverMin && passengerMax <= driverMax;
   }).map((driver) => ({
     id: driver._id,
     fullName: driver.userId?.fullName,

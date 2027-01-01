@@ -36,7 +36,7 @@ export async function getMyOrders(req, res) {
   if (role === 'passenger') {
     const passenger = await getPassenger(req);
     if (!passenger) return res.status(404).json({ success: false, message: 'Yo\'lovchi topilmadi' });
-    const orders = await Order.find({ passengerId: passenger._id }).sort({ createdAt: -1 }).populate('driverId').populate('routeId');
+    const orders = await Order.find({ passengerId: passenger._id }).sort({ createdAt: -1 }).populate({ path: 'driverId', populate: { path: 'userId' } }).populate('routeId');
     return res.json({ success: true, orders });
   }
   const driver = await getDriver(req);
