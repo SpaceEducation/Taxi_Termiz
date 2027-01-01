@@ -30,9 +30,16 @@ app.use(cors({
 app.use(express.json({ limit: '100kb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
 
-app.use('/driver', express.static(path.join(__dirname, '../..', 'public/driver')));
-app.use('/client', express.static(path.join(__dirname, '../..', 'public/client')));
-app.use('/shared', express.static(path.join(__dirname, '../..', 'public/shared')));
+const publicRoot = path.resolve(process.cwd(), 'public');
+app.use('/driver', express.static(path.join(publicRoot, 'driver')));
+app.use('/client', express.static(path.join(publicRoot, 'client')));
+app.use('/shared', express.static(path.join(publicRoot, 'shared')));
+
+app.get('/', (req, res) => {
+  res.status(200).send(`<!doctype html>
+<html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TAXIBOT</title>
+<link rel="stylesheet" href="/shared/styles.css"></head><body><main class="container"><div class="card"><h1>TAXIBOT</h1><p>Surxondaryo taxi Telegram Mini App platformasi</p><p><a href="/driver/">Haydovchi Mini App</a></p><p><a href="/client/">Yo‘lovchi Mini App</a></p><p><a href="/api/health">Server holati</a></p></div></main></body></html>`);
+});
 
 app.get('/api/health', async (req, res) => {
   let database = 'disconnected';
