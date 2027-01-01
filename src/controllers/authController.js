@@ -54,7 +54,7 @@ export async function authTelegram(req, res) {
 
   if (role === 'driver') {
     profile = await Driver.findOne({ userId: user._id });
-    registered = Boolean(profile?.carModel && profile?.carNumber && profile?.carColor && profile?.totalSeats && user.phone);
+    registered = Boolean(profile?.carModel && profile?.carNumber && (profile?.carColor || user.registration?.completed) && profile?.totalSeats && user.phone);
   } else {
     profile = await Passenger.findOne({ userId: user._id });
     registered = Boolean(profile?.phone && (profile?.fullName || user.fullName));
@@ -105,6 +105,11 @@ export async function registerDriver(req, res) {
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
 
+  // An in-progress bot conversation must not later overwrite a completed Mini App profile.
+  await User.updateOne({ _id: user._id, 'registration.step': { $exists: true } }, {
+    $set: { 'registration.step': 'complete', 'registration.completed': true, 'registration.carModel': driver.carModel, 'registration.carNumber': driver.carNumber }
+  });
+
   res.status(201).json({ success: true, registered: true, user: { id: user._id, role: user.role, fullName: user.fullName, phone: user.phone }, profile: driver });
 }
 
@@ -137,6 +142,10 @@ export async function registerPassenger(req, res) {
     { $set: { userId: user._id, fullName: user.fullName, phone: normalizedPhone } },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
+
+  await User.updateOne({ _id: user._id, 'registration.step': { $exists: true } }, {
+    $set: { 'registration.step': 'complete', 'registration.completed': true }
+  });
 
   res.status(201).json({ success: true, registered: true, user: { id: user._id, role: user.role, fullName: user.fullName, phone: user.phone }, profile: passenger });
 }

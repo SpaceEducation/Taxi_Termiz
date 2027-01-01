@@ -13,6 +13,7 @@
     "webhook:check": "node scripts/check-webhooks.js",
     "webhook:delete": "node scripts/delete-webhooks.js",
     "bot:setup": "node scripts/setup-bot-menus.js",
+    "test": "node --test",
     "check": "node --check api/index.js && node --check src/server.js",
     "routes:seed": "node scripts/seed-routes.js",
     "seed:routes": "node scripts/seed-routes.js"

@@ -55,6 +55,10 @@ CLIENT_WEBHOOK_SECRET=...
 
 Webhooklarni faqat HTTPS domen tayyor bo‘lganda ulang. Webhook secret Telegram `setWebhook` so‘roviga ham, endpointni tekshiruvga ham bir xil yuboriladi.
 
+Haydovchi va yo‘lovchi shaxsiy chatda `/start` orqali botning o‘zida ro‘yxatdan o‘tishi mumkin. Ismni Telegram tugmasi yoki matn bilan, telefonni o‘z kontaktini yuborish tugmasi bilan kiriting. Haydovchi qo‘shimcha ravishda avtomobil rusumi va davlat raqamini kiritadi. Uzilgan ro‘yxatdan o‘tish `/start` bilan davom ettiriladi. Mavjud Mini App va API ishlashda davom etadi.
+
+Avtomatlashtirilgan lokal tekshiruvlar: `npm test` va `npm run check`. Testlar Telegram yoki MongoDB serveriga ulanmaydi.
+
 ## Vercel deployment
 
 1. Loyihani GitHub’ga yuklang.
