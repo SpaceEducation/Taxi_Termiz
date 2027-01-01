@@ -173,9 +173,9 @@ document.querySelector('#findDriversBtn').addEventListener('click', findDrivers)
       if (auth.user?.phone) document.querySelector('#phone').value = auth.user.phone;
     }
   } catch (error) {
-    loadingScreen.hidden = true;
-    registrationScreen.hidden = false;
-    document.querySelector('#registrationError').textContent = error.message;
-    document.querySelector('#registrationError').hidden = false;
+    registrationScreen.hidden = true;
+    mainScreen.hidden = true;
+    loadingScreen.hidden = false;
+    loadingScreen.querySelector('.card').textContent = tg?.initData ? error.message : 'Bu sahifa faqat Telegram ichida ochilishi kerak';
   }
 })();
