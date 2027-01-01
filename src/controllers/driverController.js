@@ -7,6 +7,33 @@ import DriverLocation from '../models/DriverLocation.js';
 import { env } from '../config/env.js';
 import { locationSchema, startRouteSchema } from '../utils/validators.js';
 
+// Booking acceptance also writes the driver in its transaction. Incrementing the
+// version key guarantees a real write even when the requested route is unchanged.
+export async function withDriverInvariantTransaction(work) {
+  const session = await mongoose.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => { result = await work(session); }, {
+      readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' }
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
+export async function assertNoActiveDriverOrders(driverId, session) {
+  if (await Order.exists({ driverId, status: { $in: ['accepted', 'in_progress'] } }).session(session)) {
+    throw Object.assign(new Error('Faol buyurtmalar mavjud'), { status: 409 });
+  }
+}
+
+function driverError(error, res, next) {
+  if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+  if (next) return next(error);
+  throw error;
+}
+
 async function getDriver(req) {
   const user = await User.findOne({ telegramId: req.telegramUser.telegramId, role: 'driver' });
   if (!user) return null;
@@ -19,40 +46,48 @@ export async function getDriverMe(req, res) {
   res.json({ success: true, driver });
 }
 
-export async function startRoute(req, res) {
+export async function startRoute(req, res, next) {
   const parsed = startRouteSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: 'Ma\'lumotlar noto\'g\'ri', details: parsed.error.flatten() });
-  const driver = await getDriver(req);
-  if (!driver) return res.status(404).json({ success: false, message: 'Haydovchi topilmadi' });
-  const route = await Route.findById(parsed.data.routeId);
-  if (!route || !route.isActive) return res.status(404).json({ success: false, message: 'Yo\'nalish topilmadi' });
-  if (parsed.data.fromStopIndex === parsed.data.toStopIndex) return res.status(400).json({ success: false, message: 'Boshlang\'ich va yakuniy nuqtalar bir xil' });
-
-  const direction = parsed.data.fromStopIndex < parsed.data.toStopIndex ? 'forward' : 'reverse';
-  driver.activeRoute = route._id;
-  driver.direction = direction;
-  driver.fromStopIndex = parsed.data.fromStopIndex;
-  driver.toStopIndex = parsed.data.toStopIndex;
-  driver.pickupAlongRoute = parsed.data.pickupAlongRoute;
-  driver.isActive = true;
-  if (parsed.data.seats !== undefined) {
-    driver.totalSeats = parsed.data.seats;
-    driver.availableSeats = parsed.data.seats;
-  }
-  await driver.save();
-  res.json({ success: true, activeRoute: { route, fromStopIndex: parsed.data.fromStopIndex, toStopIndex: parsed.data.toStopIndex, direction } });
+  if (!mongoose.isObjectIdOrHexString(parsed.data.routeId)) return res.status(400).json({ success: false, message: 'Yo\'nalish ID noto\'g\'ri' });
+  try {
+    const activeRoute = await withDriverInvariantTransaction(async (session) => {
+      const user = await User.findOne({ telegramId: req.telegramUser.telegramId, role: 'driver' }, null, { session });
+      const driver = user && await Driver.findOne({ userId: user._id }, null, { session });
+      if (!driver) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
+      const route = await Route.findById(parsed.data.routeId, null, { session });
+      if (!route || !route.isActive) throw Object.assign(new Error('Yo\'nalish topilmadi'), { status: 404 });
+      const { fromStopIndex, toStopIndex, pickupAlongRoute, seats } = parsed.data;
+      if (fromStopIndex === toStopIndex) throw Object.assign(new Error('Boshlang\'ich va yakuniy nuqtalar bir xil'), { status: 400 });
+      if (!Array.isArray(route.orderedStops) || fromStopIndex >= route.orderedStops.length || toStopIndex >= route.orderedStops.length) {
+        throw Object.assign(new Error('Yo\'nalish bekatlari noto\'g\'ri'), { status: 400 });
+      }
+      await assertNoActiveDriverOrders(driver._id, session);
+      const direction = fromStopIndex < toStopIndex ? 'forward' : 'reverse';
+      const fields = { activeRoute: route._id, direction, fromStopIndex, toStopIndex, pickupAlongRoute, isActive: true };
+      if (seats !== undefined) Object.assign(fields, { totalSeats: seats, availableSeats: seats });
+      const updated = await Driver.updateOne({ _id: driver._id }, { $set: fields, $inc: { __v: 1 } }, { session, runValidators: true });
+      if (updated.matchedCount !== 1) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
+      return { route, fromStopIndex, toStopIndex, direction };
+    });
+    return res.json({ success: true, activeRoute });
+  } catch (error) { return driverError(error, res, next); }
 }
 
-export async function endRoute(req, res) {
-  const driver = await getDriver(req);
-  if (!driver) return res.status(404).json({ success: false, message: 'Haydovchi topilmadi' });
-  driver.isActive = false;
-  driver.activeRoute = undefined;
-  driver.direction = undefined;
-  driver.fromStopIndex = undefined;
-  driver.toStopIndex = undefined;
-  await driver.save();
-  res.json({ success: true });
+export async function endRoute(req, res, next) {
+  try {
+    await withDriverInvariantTransaction(async (session) => {
+      const user = await User.findOne({ telegramId: req.telegramUser.telegramId, role: 'driver' }, null, { session });
+      const driver = user && await Driver.findOne({ userId: user._id }, null, { session });
+      if (!driver) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
+      await assertNoActiveDriverOrders(driver._id, session);
+      const updated = await Driver.updateOne({ _id: driver._id }, {
+        $set: { isActive: false }, $unset: { activeRoute: 1, direction: 1, fromStopIndex: 1, toStopIndex: 1 }, $inc: { __v: 1 }
+      }, { session });
+      if (updated.matchedCount !== 1) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
+    });
+    return res.json({ success: true });
+  } catch (error) { return driverError(error, res, next); }
 }
 
 export async function getActiveRoute(req, res) {

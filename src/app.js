@@ -14,6 +14,7 @@ import orderRoutes from './routes/orderRoutes.js';
 import locationRoutes from './routes/locationRoutes.js';
 import routeRoutes from './routes/routeRoutes.js';
 import webhookRoutes from './routes/webhookRoutes.js';
+import expiryRoutes from './routes/expiryRoutes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -34,6 +35,9 @@ app.use(cors({
 }));
 app.use(express.json({ limit: '100kb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
+
+// Authentication and the fail-closed response do not require a database connection.
+app.use('/api/expiry', expiryRoutes);
 
 app.use('/api', async (req, res, next) => {
   try {

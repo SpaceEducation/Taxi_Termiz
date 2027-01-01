@@ -10,7 +10,10 @@ export async function connectDatabase() {
     connectionPromise = mongoose.connect(env.mongodbUri, {
       serverSelectionTimeoutMS: 10000,
       maxPoolSize: 10
-    }).then(() => mongoose.connection);
+    }).then(() => mongoose.connection).catch((error) => {
+      connectionPromise = undefined;
+      throw error;
+    });
   }
   return connectionPromise;
 }

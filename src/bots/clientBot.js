@@ -1,5 +1,5 @@
-import { handleRegistration } from './registration.js';
+import { handleBookingUpdate } from './bookingBot.js';
 
 export async function handleClientUpdate(update) {
-  await handleRegistration(update, 'passenger');
+  await handleBookingUpdate(update, 'passenger');
 }

@@ -3,6 +3,7 @@ import Passenger from '../models/Passenger.js';
 import Driver from '../models/Driver.js';
 import { verifyTelegramInitData } from '../utils/telegram.js';
 import { env } from '../config/env.js';
+import { assertNoActiveDriverOrders, withDriverInvariantTransaction } from './driverController.js';
 
 function normalizePhone(value) {
   return String(value || '').replace(/[^+0-9]/g, '');
@@ -68,7 +69,7 @@ export async function authTelegram(req, res) {
   });
 }
 
-export async function registerDriver(req, res) {
+export async function registerDriver(req, res, next) {
   let telegramUser;
   try {
     telegramUser = await verifyRequest(req, 'driver');
@@ -91,26 +92,41 @@ export async function registerDriver(req, res) {
     return res.status(400).json({ success: false, message: 'O‘rindiqlar soni 1 dan 12 gacha bo‘lishi kerak' });
   }
 
-  let user = await User.findOne({ telegramId: telegramUser.telegramId });
-  if (user && user.role !== 'driver') return res.status(409).json({ success: false, message: 'Bu Telegram foydalanuvchisi yo‘lovchi roliga biriktirilgan' });
-  if (!user) user = await User.create({ telegramId: telegramUser.telegramId, role: 'driver' });
+  try {
+    const result = await withDriverInvariantTransaction(async (session) => {
+      let user = await User.findOne({ telegramId: telegramUser.telegramId }, null, { session });
+      if (user && user.role !== 'driver') throw Object.assign(new Error('Bu Telegram foydalanuvchisi yo‘lovchi roliga biriktirilgan'), { status: 409 });
+      if (!user) [user] = await User.create([{ telegramId: telegramUser.telegramId, role: 'driver' }], { session });
 
-  user.fullName = `${String(firstName).trim()} ${String(lastName).trim()}`.trim();
-  user.phone = normalizePhone(phone);
-  await user.save();
+      const existing = await Driver.findOne({ userId: user._id }, null, { session });
+      if (existing) await assertNoActiveDriverOrders(existing._id, session);
+      const fields = { userId: user._id, carModel: String(carModel).trim(), carNumber: String(carNumber).trim().toUpperCase(), carColor: String(carColor).trim(), totalSeats: seats, availableSeats: seats };
+      let driver;
+      if (existing) {
+        // A non-no-op write forces a conflict with concurrent seat reservations.
+        driver = await Driver.findOneAndUpdate({ _id: existing._id }, { $set: fields, $inc: { __v: 1 } }, { new: true, session });
+        if (!driver) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
+      } else {
+        [driver] = await Driver.create([fields], { session });
+      }
 
-  const driver = await Driver.findOneAndUpdate(
-    { userId: user._id },
-    { $set: { userId: user._id, carModel: String(carModel).trim(), carNumber: String(carNumber).trim().toUpperCase(), carColor: String(carColor).trim(), totalSeats: seats, availableSeats: seats } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  );
+      user.fullName = `${String(firstName).trim()} ${String(lastName).trim()}`.trim();
+      user.phone = normalizePhone(phone);
+      await user.save({ session });
 
-  // An in-progress bot conversation must not later overwrite a completed Mini App profile.
-  await User.updateOne({ _id: user._id, 'registration.step': { $exists: true } }, {
-    $set: { 'registration.step': 'complete', 'registration.completed': true, 'registration.carModel': driver.carModel, 'registration.carNumber': driver.carNumber }
-  });
-
-  res.status(201).json({ success: true, registered: true, user: { id: user._id, role: user.role, fullName: user.fullName, phone: user.phone }, profile: driver });
+      // An in-progress bot conversation must not later overwrite a completed Mini App profile.
+      await User.updateOne({ _id: user._id, 'registration.step': { $exists: true } }, {
+        $set: { 'registration.step': 'complete', 'registration.completed': true, 'registration.carModel': driver.carModel, 'registration.carNumber': driver.carNumber }
+      }, { session });
+      return { user, driver };
+    });
+    const { user, driver } = result;
+    return res.status(201).json({ success: true, registered: true, user: { id: user._id, role: user.role, fullName: user.fullName, phone: user.phone }, profile: driver });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    if (next) return next(error);
+    throw error;
+  }
 }
 
 export async function registerPassenger(req, res) {

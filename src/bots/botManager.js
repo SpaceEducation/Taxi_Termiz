@@ -19,6 +19,16 @@ export async function sendMessage(bot, chatId, text, extra = {}) {
   return apiRequest(token, 'sendMessage', { chat_id: chatId, text, ...extra });
 }
 
+export async function answerCallbackQuery(bot, callbackQueryId, text) {
+  const token = bot === 'taxi' ? env.taxiBotToken : env.clientBotToken;
+  return apiRequest(token, 'answerCallbackQuery', { callback_query_id: callbackQueryId, ...(text ? { text } : {}) });
+}
+
+export async function editMessageReplyMarkup(bot, chatId, messageId, replyMarkup = { inline_keyboard: [] }) {
+  const token = bot === 'taxi' ? env.taxiBotToken : env.clientBotToken;
+  return apiRequest(token, 'editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: replyMarkup });
+}
+
 export async function setWebhook(token, url, secretToken) {
   return apiRequest(token, 'setWebhook', { url, secret_token: secretToken, allowed_updates: ['message', 'callback_query'] });
 }

@@ -12,6 +12,18 @@ const userSchema = new mongoose.Schema({
     lastMessageId: Number,
     completed: { type: Boolean, default: false }
   },
+  botState: {
+    step: { type: String, enum: ['route', 'from', 'to', 'seats', 'drivers', 'creating', 'offered'] },
+    nonce: { type: String, maxlength: 16 },
+    routeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Route' },
+    fromStop: { type: Number, min: 0 },
+    toStop: { type: Number, min: 0 },
+    seats: { type: Number, min: 1, max: 12 },
+    orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
+    selectedDriverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Driver' },
+    operation: { type: String, enum: ['create', 'assign'] },
+    updatedAt: Date
+  },
   createdAt: { type: Date, default: Date.now }
 });
 

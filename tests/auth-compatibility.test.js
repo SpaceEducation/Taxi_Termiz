@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import User from '../src/models/User.js';
 import Driver from '../src/models/Driver.js';
+import Order from '../src/models/Order.js';
 import { env } from '../src/config/env.js';
 import { authTelegram, registerDriver } from '../src/controllers/authController.js';
 
@@ -33,17 +35,56 @@ test('Mini App registration marks an existing bot conversation complete', async 
   const oldToken = env.taxiBotToken;
   env.taxiBotToken = token;
   t.after(() => { env.taxiBotToken = oldToken; });
-  const user = { _id: 'u', role: 'driver', async save() {} };
-  let update;
-  t.mock.method(User, 'findOne', async () => user);
-  t.mock.method(User, 'updateOne', async (query, value) => { update = { query, value }; });
-  t.mock.method(Driver, 'findOneAndUpdate', async () => ({ carModel: 'Nexia', carNumber: '01 A 123 BC' }));
-  const res = response();
-  await registerDriver({
-    headers: { 'x-telegram-init-data': initData() },
-    body: { firstName: 'Ali', lastName: 'Valiyev', phone: '+998901234567', carModel: 'Nexia', carNumber: '01 A 123 BC', carColor: 'Oq', totalSeats: 4 }
-  }, res);
-  assert.equal(res.code, 201);
-  assert.equal(update.value.$set['registration.completed'], true);
-  assert.equal(update.value.$set['registration.carModel'], 'Nexia');
+  for (const existing of [false, true]) {
+    await t.test(existing ? 'existing driver profile' : 'new driver profile', async (t) => {
+      let ended = false;
+      let update;
+      const session = {
+        async withTransaction(fn) { await fn(); },
+        async endSession() { ended = true; }
+      };
+      const user = { _id: 'u', role: 'driver', async save(options) { assert.equal(options.session, session); } };
+      t.mock.method(mongoose, 'startSession', async () => session);
+      t.mock.method(User, 'findOne', async (query, projection, options) => {
+        assert.equal(options.session, session);
+        return user;
+      });
+      t.mock.method(User, 'updateOne', async (query, value, options) => {
+        assert.equal(options.session, session);
+        update = { query, value };
+      });
+      t.mock.method(Driver, 'findOne', async (query, projection, options) => {
+        assert.deepEqual(query, { userId: user._id });
+        assert.equal(options.session, session);
+        return existing ? { _id: 'd' } : null;
+      });
+      t.mock.method(Order, 'exists', (query) => {
+        assert.deepEqual(query, { driverId: 'd', status: { $in: ['accepted', 'in_progress'] } });
+        return { async session(value) { assert.equal(value, session); return null; } };
+      });
+      const updateDriver = t.mock.method(Driver, 'findOneAndUpdate', async (query, value, options) => {
+        assert.deepEqual(query, { _id: 'd' });
+        assert.equal(options.session, session);
+        return { _id: 'd', ...value.$set };
+      });
+      const createDriver = t.mock.method(Driver, 'create', async (items, options) => {
+        assert.equal(options.session, session);
+        return [{ _id: 'd', ...items[0] }];
+      });
+      const res = response();
+      await registerDriver({
+        headers: { 'x-telegram-init-data': initData() },
+        body: { firstName: 'Ali', lastName: 'Valiyev', phone: '+998901234567', carModel: 'Nexia', carNumber: '01 A 123 BC', carColor: 'Oq', totalSeats: 4 }
+      }, res);
+      assert.equal(res.code, 201);
+      assert.deepEqual(update.query, { _id: 'u', 'registration.step': { $exists: true } });
+      assert.equal(update.value.$set['registration.step'], 'complete');
+      assert.equal(update.value.$set['registration.completed'], true);
+      assert.equal(update.value.$set['registration.carModel'], 'Nexia');
+      assert.equal(update.value.$set['registration.carNumber'], '01 A 123 BC');
+      assert.equal(updateDriver.mock.callCount(), existing ? 1 : 0);
+      assert.equal(createDriver.mock.callCount(), existing ? 0 : 1);
+      assert.equal(ended, true);
+    });
+  }
 });
