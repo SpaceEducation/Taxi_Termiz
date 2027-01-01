@@ -41,10 +41,14 @@ export async function getWebhookInfo(token) {
   return apiRequest(token, 'getWebhookInfo', {});
 }
 
-export async function setBotMenu(token, webAppUrl, text) {
+export async function setBotMenu(token) {
   return apiRequest(token, 'setChatMenuButton', {
-    menu_button: { type: 'web_app', text, web_app: { url: webAppUrl } }
+    menu_button: { type: 'default' }
   });
+}
+
+export async function getBotMenu(token) {
+  return apiRequest(token, 'getChatMenuButton', {});
 }
 
 export { apiRequest };

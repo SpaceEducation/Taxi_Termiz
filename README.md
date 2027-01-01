@@ -32,14 +32,7 @@ Telegram Mini App initData faqat Telegram ichida ishlaydi. Lokal test uchun Tele
 
 ## Telegram bot sozlash
 
-`bot:setup`dan oldin `.env` ichida HTTPS Mini App URL’lar bo‘lishi kerak:
-
-```text
-DRIVER_WEB_APP_URL=https://sizning-domeningiz.vercel.app/driver/
-CLIENT_WEB_APP_URL=https://sizning-domeningiz.vercel.app/client/
-```
-
-- `npm run bot:setup`
+- `npm run bot:setup` — ikkala botning avvalgi Mini App menyusini Telegram’da standart menyuga almashtiradi va natijani tekshiradi. Bot tokenlari environment’da sozlangan bo‘lishi kerak. Telegram’ning standart buyruqlar menyusi ko‘rinishi mumkin.
 - `npm run webhook:check`
 - `npm run webhook:set`
 - `npm run webhook:delete`
@@ -69,7 +62,7 @@ Avtomatlashtirilgan lokal tekshiruvlar: `npm test` va `npm run check`. Oddiy tes
 2. Repository’ni Vercel’dan import qiling.
 3. Vercel Project Settings → Environment Variables bo‘limiga barcha production qiymatlarini kiriting.
 4. Vercel domenini oling.
-5. Web App va webhook URL’larini environment’da domen bilan yangilang.
+5. Webhook URL’larini environment’da domen bilan yangilang.
 6. `npm run webhook:set` skriptini local terminalda ishga tushiring.
 7. `/api/health` endpointini tekshiring.
 
