@@ -1,1 +1,56 @@
-<!doctype html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><title>TAXIBOT — Haydovchi</title><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><link rel="stylesheet" href="/shared/styles.css"><link rel="stylesheet" href="/shared/map-fix.css"><script src="https://telegram.org/js/telegram-web-app.js"></script></head><body><div class="app"><header class="topbar"><h1>Haydovchi kabinati</h1><span class="badge" id="statusBadge">Offline</span></header><main id="driverContent" class="container"><section id="home"><div id="map" class="map"></div></section><section id="route" hidden><div class="card"><div class="field"><label>Yo‘nalish</label><select id="routeSelect"></select></div><div class="field"><label>Boshlang‘ich nuqta</label><select id="fromSelect"></select></div><div class="field"><label>Oxirgi nuqta</label><select id="toSelect"></select></div><div class="field"><label>Bo‘sh o‘rindiqlar</label><input id="seatsInput" type="number" min="1" max="12" value="4"></div><label class="field"><input id="pickupInput" type="checkbox" checked> Yo‘l-yo‘lakay yo‘lovchi olish</label><button id="startRouteBtn" class="primary">Yo‘nalishni boshlash</button></div></section><section id="orders" hidden><div class="card"><h3>Faol buyurtmalar</h3><div id="ordersList" class="list"><p class="status">Buyurtmalar yo‘q</p></div></div></section><section id="profile" hidden><div class="card" id="profileCard"><p class="status">Profil yuklanmoqda...</p></div></section></main><nav class="bottom-nav"><button class="active" data-page="home">Xarita</button><button data-page="route">Yo‘nalish</button><button data-page="orders">Buyurtmalar</button><button data-page="profile">Profil</button></nav><div id="toast" class="toast"></div></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script type="module" src="/driver/app.js"></script></body></html>
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>TAXIBOT — Haydovchi</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/shared/styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <section id="registrationScreen" class="registration-screen" hidden>
+      <div class="registration-card">
+        <h1>Haydovchi ro‘yxatdan o‘tish</h1>
+        <p class="status">Avtomobil va aloqa ma’lumotlarini to‘ldiring.</p>
+        <form id="driverRegistrationForm">
+          <div class="field"><label for="firstName">Ism</label><input id="firstName" name="firstName" autocomplete="given-name" required></div>
+          <div class="field"><label for="lastName">Familiya</label><input id="lastName" name="lastName" autocomplete="family-name" required></div>
+          <div class="field"><label for="phone">Telefon raqami</label><input id="phone" name="phone" type="tel" inputmode="tel" placeholder="+998901234567" required></div>
+          <div class="field"><label for="carModel">Avtomobil rusumi</label><input id="carModel" name="carModel" placeholder="Chevrolet Cobalt" required></div>
+          <div class="field"><label for="carNumber">Davlat raqami</label><input id="carNumber" name="carNumber" placeholder="01 A 123 BC" required></div>
+          <div class="field"><label for="carColor">Avtomobil rangi</label><input id="carColor" name="carColor" placeholder="Oq" required></div>
+          <div class="field"><label for="totalSeats">Jami o‘rindiqlar soni</label><input id="totalSeats" name="totalSeats" type="number" min="1" max="12" value="4" required></div>
+          <p id="registrationError" class="form-error" hidden></p>
+          <button id="registerDriverBtn" type="submit" class="primary">Ro‘yxatdan o‘tish</button>
+        </form>
+      </div>
+    </section>
+
+    <div id="mainScreen" hidden>
+      <header class="topbar"><h1>Haydovchi kabinati</h1><span class="badge" id="statusBadge">Offline</span></header>
+      <main id="driverContent" class="container">
+        <section id="home"><div id="map" class="map"></div></section>
+        <section id="route" hidden>
+          <div class="card">
+            <div class="field"><label for="routeSelect">Yo‘nalish</label><select id="routeSelect"><option value="">Yuklanmoqda...</option></select></div>
+            <div class="field"><label for="fromSelect">Boshlang‘ich nuqta</label><select id="fromSelect" disabled><option value="">Avval yo‘nalishni tanlang</option></select></div>
+            <div class="field"><label for="toSelect">Oxirgi nuqta</label><select id="toSelect" disabled><option value="">Avval boshlang‘ichni tanlang</option></select></div>
+            <div class="field"><label for="seatsInput">Bo‘sh o‘rindiqlar</label><input id="seatsInput" type="number" min="1" max="12" value="4"></div>
+            <label class="field pickup-field"><input id="pickupInput" type="checkbox" checked> Yo‘l-yo‘lakay yo‘lovchi olish</label>
+            <button id="startRouteBtn" class="primary" disabled>Yo‘nalishni boshlash</button>
+          </div>
+        </section>
+        <section id="orders" hidden><div class="card"><h3>Faol buyurtmalar</h3><div id="ordersList" class="list"><p class="status">Buyurtmalar yo‘q</p></div></div></section>
+        <section id="profile" hidden><div class="card" id="profileCard"><p class="status">Profil yuklanmoqda...</p></div></section>
+      </main>
+      <nav class="bottom-nav"><button class="active" data-page="home">Xarita</button><button data-page="route">Yo‘nalish</button><button data-page="orders">Buyurtmalar</button><button data-page="profile">Profil</button></nav>
+    </div>
+    <div id="loadingScreen" class="loading-screen"><div class="card">Yuklanmoqda...</div></div>
+    <div id="toast" class="toast"></div>
+  </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="/driver/app.js"></script>
+</body>
+</html>

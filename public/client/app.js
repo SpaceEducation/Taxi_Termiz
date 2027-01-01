@@ -2,17 +2,180 @@ import { apiRequest } from '/shared/api.js';
 import { createTaxiMap } from '/shared/map.js';
 import { TAXIBOT_CONFIG } from '/shared/config.js';
 
-const tg=window.Telegram?.WebApp;tg?.ready();tg?.expand();
-const map=createTaxiMap('map',TAXIBOT_CONFIG.mapCenter,TAXIBOT_CONFIG.mapZoom);
-let markers=[];
-const toast=(text)=>{const el=document.querySelector('#toast');el.textContent=text;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),3000)};
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand();
 
-async function auth(){await apiRequest('/api/auth/telegram',{method:'POST',role:'passenger',body:{role:'passenger'}})}
-async function loadRoutes(){const data=await apiRequest('/api/routes');const select=document.querySelector('#routeSelect');select.innerHTML=data.routes.map(r=>`<option value="${r._id}">${r.name}</option>`).join('');if(data.routes[0])fillStops(data.routes[0]);}
-function fillStops(route){const html=route.orderedStops.map(s=>`<option value="${s.order}">${s.name}</option>`).join('');const from=document.querySelector('#fromSelect'),to=document.querySelector('#toSelect');from.innerHTML=html;to.innerHTML=html;to.selectedIndex=route.orderedStops.length-1;for(const stop of route.orderedStops)L.marker([stop.latitude,stop.longitude]).addTo(map).bindPopup(stop.name);}
+const loadingScreen = document.querySelector('#loadingScreen');
+const registrationScreen = document.querySelector('#registrationScreen');
+const mainScreen = document.querySelector('#mainScreen');
+const toast = (text) => {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 3000);
+};
 
-async function findDrivers(){const routeId=document.querySelector('#routeSelect').value;const fromStop=Number(document.querySelector('#fromSelect').value);const toStop=Number(document.querySelector('#toSelect').value);if(fromStop===toStop)return toast('Turli nuqtalarni tanlang');try{const data=await apiRequest(`/api/drivers/nearby?routeId=${encodeURIComponent(routeId)}&fromStop=${fromStop}&toStop=${toStop}`,{role:'passenger'});for(const marker of markers)map.removeLayer(marker);markers=[];const list=document.querySelector('#driversList');if(!data.drivers.length){list.innerHTML='<p class="status">Mos haydovchi topilmadi</p>';return;}list.innerHTML=data.drivers.map(d=>`<div class="order-row"><div><strong>${d.fullName||'Haydovchi'}</strong><div class="status">${d.carModel||''} · ${d.carNumber||''}</div><div class="status">Bo‘sh: ${d.availableSeats}</div></div><button class="primary" data-driver="${d.id}" style="width:130px">Buyurtma</button></div>`).join('');for(const d of data.drivers){if(d.currentLocation){markers.push(L.marker([d.currentLocation.latitude,d.currentLocation.longitude]).addTo(map).bindPopup(d.fullName||'Haydovchi'));}}for(const button of list.querySelectorAll('[data-driver]'))button.addEventListener('click',()=>createOrder(button.dataset.driver));}catch(error){toast(error.message)}}
-async function createOrder(){const routeId=document.querySelector('#routeSelect').value;const fromStop=Number(document.querySelector('#fromSelect').value);const toStop=Number(document.querySelector('#toSelect').value);const seats=Number(document.querySelector('#seatsInput').value);try{const data=await apiRequest('/api/orders',{method:'POST',role:'passenger',body:{routeId,fromStop,toStop,seats}});toast(`Buyurtma yaratildi: ${data.order.status}`);}catch(error){toast(error.message)}}
+const map = createTaxiMap('map', TAXIBOT_CONFIG.mapCenter, TAXIBOT_CONFIG.mapZoom);
+let routes = [];
+let markers = [];
 
-document.querySelector('#findDriversBtn').addEventListener('click',findDrivers);document.querySelector('#routeSelect').addEventListener('change',async()=>{const data=await apiRequest('/api/routes');const route=data.routes.find(r=>r._id===document.querySelector('#routeSelect').value);if(route)fillStops(route)});
-(async()=>{try{await auth();await loadRoutes();}catch(error){toast(error.message)}})();
+function showMain() {
+  loadingScreen.hidden = true;
+  registrationScreen.hidden = true;
+  mainScreen.hidden = false;
+}
+
+function showRegistration() {
+  loadingScreen.hidden = true;
+  mainScreen.hidden = true;
+  registrationScreen.hidden = false;
+}
+
+async function loadRoutes() {
+  const routeSelect = document.querySelector('#routeSelect');
+  routeSelect.innerHTML = '<option value="">Yuklanmoqda...</option>';
+  routeSelect.disabled = true;
+  try {
+    const data = await apiRequest('/api/routes');
+    routes = Array.isArray(data.routes) ? data.routes : [];
+    if (!routes.length) {
+      routeSelect.innerHTML = '<option value="">Yo‘nalishlar topilmadi</option>';
+      return;
+    }
+    routeSelect.innerHTML = '<option value="">Yo‘nalishni tanlang</option>' + routes.map((route) => `<option value="${route._id}">${route.name}</option>`).join('');
+    routeSelect.disabled = false;
+  } catch (error) {
+    routeSelect.innerHTML = '<option value="">Xatolik yuz berdi</option>';
+    toast(error.message);
+  }
+}
+
+function onRouteChange() {
+  const route = routes.find((item) => item._id === document.querySelector('#routeSelect').value);
+  const from = document.querySelector('#fromSelect');
+  const to = document.querySelector('#toSelect');
+  const find = document.querySelector('#findDriversBtn');
+  if (!route) {
+    from.disabled = true;
+    to.disabled = true;
+    find.disabled = true;
+    from.innerHTML = '<option value="">Avval yo‘nalishni tanlang</option>';
+    to.innerHTML = '<option value="">Avval yo‘nalishni tanlang</option>';
+    return;
+  }
+  const options = route.orderedStops.map((stop) => `<option value="${stop.order}">${stop.name}</option>`).join('');
+  from.innerHTML = '<option value="">Qayerdan ketasiz?</option>' + options;
+  to.innerHTML = '<option value="">Qayerga borasiz?</option>';
+  from.disabled = false;
+  to.disabled = true;
+  find.disabled = true;
+  route.orderedStops.forEach((stop) => L.marker([stop.latitude, stop.longitude]).addTo(map).bindPopup(stop.name));
+}
+
+function onFromChange() {
+  const route = routes.find((item) => item._id === document.querySelector('#routeSelect').value);
+  const fromIndex = Number(document.querySelector('#fromSelect').value);
+  const to = document.querySelector('#toSelect');
+  if (!route || document.querySelector('#fromSelect').value === '') {
+    to.disabled = true;
+    to.innerHTML = '<option value="">Avval yo‘nalishni tanlang</option>';
+    document.querySelector('#findDriversBtn').disabled = true;
+    return;
+  }
+  const forward = route.orderedStops.filter((stop) => stop.order > fromIndex);
+  const reverse = route.orderedStops.filter((stop) => stop.order < fromIndex).reverse();
+  const options = [...forward, ...reverse].map((stop) => `<option value="${stop.order}">${stop.name}</option>`).join('');
+  to.innerHTML = '<option value="">Qayerga borasiz?</option>' + options;
+  to.disabled = false;
+  document.querySelector('#findDriversBtn').disabled = true;
+}
+
+async function findDrivers() {
+  const routeId = document.querySelector('#routeSelect').value;
+  const fromStop = Number(document.querySelector('#fromSelect').value);
+  const toStop = Number(document.querySelector('#toSelect').value);
+  if (!routeId || document.querySelector('#fromSelect').value === '' || document.querySelector('#toSelect').value === '' || fromStop === toStop) return toast('Yo‘nalishni to‘liq tanlang');
+  try {
+    const data = await apiRequest(`/api/drivers/nearby?routeId=${encodeURIComponent(routeId)}&fromStop=${fromStop}&toStop=${toStop}`, { role: 'passenger' });
+    for (const marker of markers) map.removeLayer(marker);
+    markers = [];
+    const list = document.querySelector('#driversList');
+    if (!data.drivers.length) {
+      list.innerHTML = '<p class="status">Mos haydovchi topilmadi</p>';
+      return;
+    }
+    list.innerHTML = data.drivers.map((driver) => `<div class="order-row"><div><strong>${driver.fullName || 'Haydovchi'}</strong><div class="status">${driver.carModel || ''} · ${driver.carNumber || ''}</div><div class="status">Bo‘sh: ${driver.availableSeats}</div></div><button class="primary order-button" data-driver-id="${driver.id}">Buyurtma</button></div>`).join('');
+    for (const driver of data.drivers) {
+      if (driver.currentLocation) {
+        markers.push(L.marker([driver.currentLocation.latitude, driver.currentLocation.longitude]).addTo(map).bindPopup(driver.fullName || 'Haydovchi'));
+      }
+    }
+    for (const button of list.querySelectorAll('.order-button')) button.addEventListener('click', createOrder);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function createOrder() {
+  const routeId = document.querySelector('#routeSelect').value;
+  const fromStop = Number(document.querySelector('#fromSelect').value);
+  const toStop = Number(document.querySelector('#toSelect').value);
+  const seats = Number(document.querySelector('#seatsInput').value);
+  try {
+    const data = await apiRequest('/api/orders', { method: 'POST', role: 'passenger', body: { routeId, fromStop, toStop, seats } });
+    toast(`Buyurtma yaratildi: ${data.order.status}`);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function registerPassenger(event) {
+  event.preventDefault();
+  const body = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const errorEl = document.querySelector('#registrationError');
+  const button = document.querySelector('#registerPassengerBtn');
+  errorEl.hidden = true;
+  button.disabled = true;
+  button.textContent = 'Saqlanmoqda...';
+  try {
+    await apiRequest('/api/passenger/register', { method: 'POST', role: 'passenger', body });
+    showMain();
+    await loadRoutes();
+    toast('Ro‘yxatdan o‘tish muvaffaqiyatli');
+  } catch (error) {
+    errorEl.textContent = error.message;
+    errorEl.hidden = false;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Ro‘yxatdan o‘tish';
+  }
+}
+
+document.querySelector('#passengerRegistrationForm').addEventListener('submit', registerPassenger);
+document.querySelector('#routeSelect').addEventListener('change', onRouteChange);
+document.querySelector('#fromSelect').addEventListener('change', onFromChange);
+document.querySelector('#toSelect').addEventListener('change', () => {
+  document.querySelector('#findDriversBtn').disabled = document.querySelector('#toSelect').value === '';
+});
+document.querySelector('#findDriversBtn').addEventListener('click', findDrivers);
+
+(async () => {
+  try {
+    const auth = await apiRequest('/api/auth/telegram', { method: 'POST', role: 'passenger', body: { role: 'passenger' } });
+    if (auth.registered) {
+      showMain();
+      await loadRoutes();
+    } else {
+      showRegistration();
+      const parts = (auth.user?.fullName || '').split(/\s+/);
+      if (parts[0]) document.querySelector('#firstName').value = parts.shift();
+      if (parts.length) document.querySelector('#lastName').value = parts.join(' ');
+      if (auth.user?.phone) document.querySelector('#phone').value = auth.user.phone;
+    }
+  } catch (error) {
+    loadingScreen.hidden = true;
+    registrationScreen.hidden = false;
+    document.querySelector('#registrationError').textContent = error.message;
+    document.querySelector('#registrationError').hidden = false;
+  }
+})();

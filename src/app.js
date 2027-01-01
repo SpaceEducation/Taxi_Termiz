@@ -57,7 +57,7 @@ app.get('/api/health', async (req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/driver', driverRoutes);
-app.use('/api/drivers', passengerRoutes);
+app.use('/api/passenger', passengerRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/location', locationRoutes);
 app.use('/api/routes', routeRoutes);

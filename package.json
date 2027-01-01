@@ -14,7 +14,8 @@
     "webhook:delete": "node scripts/delete-webhooks.js",
     "bot:setup": "node scripts/setup-bot-menus.js",
     "check": "node --check api/index.js && node --check src/server.js",
-    "routes:seed": "node scripts/seed-routes.js"
+    "routes:seed": "node scripts/seed-routes.js",
+    "seed:routes": "node scripts/seed-routes.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

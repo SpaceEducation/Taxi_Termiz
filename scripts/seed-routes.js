@@ -17,5 +17,5 @@ await Route.findOneAndUpdate({ name: 'Termiz — Sariosiyo' }, {
   orderedStops: stops.map(([name, latitude, longitude], order) => ({ name, latitude, longitude, order })),
   coordinates: stops.map(([, latitude, longitude]) => [latitude, longitude])
 }, { upsert: true, new: true, setDefaultsOnInsert: true });
-console.log('Asosiy yo\nalish yaratildi');
+console.log('Asosiy yo‘nalish yaratildi yoki yangilandi');
 await disconnectDatabase();

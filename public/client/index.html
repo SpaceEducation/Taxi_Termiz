@@ -1,1 +1,47 @@
-<!doctype html><html lang="uz"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><title>TAXIBOT — Yo‘lovchi</title><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><link rel="stylesheet" href="/shared/styles.css"><link rel="stylesheet" href="/shared/map-fix.css"><script src="https://telegram.org/js/telegram-web-app.js"></script></head><body><div class="app"><header class="topbar"><h1>Taxi buyurtma</h1><span class="badge">Yo‘lovchi</span></header><main class="container"><section id="home"><div id="map" class="map"></div></section><section class="card"><div class="field"><label>Yo‘nalish</label><select id="routeSelect"></select></div><div class="field"><label>Qayerdan ketasiz?</label><select id="fromSelect"></select></div><div class="field"><label>Qayerga borasiz?</label><select id="toSelect"></select></div><div class="field"><label>Yo‘lovchilar soni</label><input id="seatsInput" type="number" min="1" max="12" value="1"></div><button id="findDriversBtn" class="primary">Haydovchilarni ko‘rish</button></section><section class="card"><h3>Mos haydovchilar</h3><div id="driversList" class="list"><p class="status">Yo‘nalishni tanlang</p></div></section></main><div id="toast" class="toast"></div></div><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script type="module" src="/client/app.js"></script></body></html>
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>TAXIBOT — Yo‘lovchi</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="/shared/styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <section id="registrationScreen" class="registration-screen" hidden>
+      <div class="registration-card">
+        <h1>Yo‘lovchi ro‘yxatdan o‘tish</h1>
+        <p class="status">Buyurtma berish uchun ma’lumotlaringizni kiriting.</p>
+        <form id="passengerRegistrationForm">
+          <div class="field"><label for="firstName">Ism</label><input id="firstName" name="firstName" autocomplete="given-name" required></div>
+          <div class="field"><label for="lastName">Familiya</label><input id="lastName" name="lastName" autocomplete="family-name" required></div>
+          <div class="field"><label for="phone">Telefon raqami</label><input id="phone" name="phone" type="tel" inputmode="tel" placeholder="+998901234567" required></div>
+          <p id="registrationError" class="form-error" hidden></p>
+          <button id="registerPassengerBtn" type="submit" class="primary">Ro‘yxatdan o‘tish</button>
+        </form>
+      </div>
+    </section>
+
+    <div id="mainScreen" hidden>
+      <header class="topbar"><h1>Taxi buyurtma</h1><span class="badge">Yo‘lovchi</span></header>
+      <main class="container">
+        <section id="home"><div id="map" class="map"></div></section>
+        <section class="card">
+          <div class="field"><label for="routeSelect">Yo‘nalish</label><select id="routeSelect"><option value="">Yuklanmoqda...</option></select></div>
+          <div class="field"><label for="fromSelect">Qayerdan ketasiz?</label><select id="fromSelect" disabled><option value="">Avval yo‘nalishni tanlang</option></select></div>
+          <div class="field"><label for="toSelect">Qayerga borasiz?</label><select id="toSelect" disabled><option value="">Avval yo‘nalishni tanlang</option></select></div>
+          <div class="field"><label for="seatsInput">Yo‘lovchilar soni</label><input id="seatsInput" type="number" min="1" max="12" value="1"></div>
+          <button id="findDriversBtn" class="primary" disabled>Haydovchilarni ko‘rish</button>
+        </section>
+        <section class="card"><h3>Mos haydovchilar</h3><div id="driversList" class="list"><p class="status">Yo‘nalishni tanlang</p></div></section>
+      </main>
+    </div>
+    <div id="loadingScreen" class="loading-screen"><div class="card">Yuklanmoqda...</div></div>
+    <div id="toast" class="toast"></div>
+  </div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module" src="/client/app.js"></script>
+</body>
+</html>
