@@ -80,6 +80,7 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/location', locationRoutes);
 app.use('/api/routes', routeRoutes);
 app.use('/api/webhooks', webhookRoutes);
+app.use('/api/drivers', passengerRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

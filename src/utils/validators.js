@@ -19,5 +19,6 @@ export const orderSchema = z.object({
   routeId: z.string().min(1),
   fromStop: z.number().int().min(0),
   toStop: z.number().int().min(0),
-  seats: z.number().int().min(1).max(12).default(1)
+  seats: z.number().int().min(1).max(12).default(1),
+  driverId: z.string().min(1).optional()
 });

@@ -110,19 +110,21 @@ async function findDrivers() {
         markers.push(L.marker([driver.currentLocation.latitude, driver.currentLocation.longitude]).addTo(map).bindPopup(driver.fullName || 'Haydovchi'));
       }
     }
-    for (const button of list.querySelectorAll('.order-button')) button.addEventListener('click', createOrder);
+    for (const button of list.querySelectorAll('.order-button')) {
+      button.addEventListener('click', (event) => createOrder(event.currentTarget.dataset.driverId));
+    }
   } catch (error) {
     toast(error.message);
   }
 }
 
-async function createOrder() {
+async function createOrder(driverId) {
   const routeId = document.querySelector('#routeSelect').value;
   const fromStop = Number(document.querySelector('#fromSelect').value);
   const toStop = Number(document.querySelector('#toSelect').value);
   const seats = Number(document.querySelector('#seatsInput').value);
   try {
-    const data = await apiRequest('/api/orders', { method: 'POST', role: 'passenger', body: { routeId, fromStop, toStop, seats } });
+    const data = await apiRequest('/api/orders', { method: 'POST', role: 'passenger', body: { routeId, fromStop, toStop, seats, driverId } });
     toast(`Buyurtma yaratildi: ${data.order.status}`);
     beginPassengerOrdersPolling();
   } catch (error) {

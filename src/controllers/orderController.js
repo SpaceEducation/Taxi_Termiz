@@ -27,7 +27,19 @@ export async function createOrder(req, res) {
   const { fromStop, toStop } = parsed.data;
   if (fromStop >= route.orderedStops.length || toStop >= route.orderedStops.length) return res.status(400).json({ success: false, message: 'Nuqtalar noto\'g\'ri' });
   const direction = fromStop < toStop ? 'forward' : 'reverse';
-  const order = await Order.create({ passengerId: passenger._id, routeId: route._id, fromStop, toStop, seats: parsed.data.seats, status: 'pending' });
+  let selectedDriverId;
+  if (parsed.data.driverId) {
+    if (!mongoose.isValidObjectId(parsed.data.driverId)) return res.status(400).json({ success: false, message: 'Haydovchi identifikatori noto‘g‘ri' });
+    const selectedDriver = await Driver.findById(parsed.data.driverId);
+    if (!selectedDriver?.isActive || String(selectedDriver.activeRoute) !== String(route._id) || selectedDriver.direction !== direction || selectedDriver.availableSeats < parsed.data.seats) {
+      return res.status(409).json({ success: false, message: 'Tanlangan haydovchi ushbu yo‘nalishga mos emas yoki bo‘sh o‘rin yetarli emas' });
+    }
+    if (!isOrderOnDriverSegment({ driver: selectedDriver, routeId: route._id, direction, fromStop, toStop })) {
+      return res.status(409).json({ success: false, message: 'Buyurtma haydovchi segmentiga mos emas' });
+    }
+    selectedDriverId = selectedDriver._id;
+  }
+  const order = await Order.create({ passengerId: passenger._id, driverId: selectedDriverId, routeId: route._id, fromStop, toStop, seats: parsed.data.seats, status: 'pending' });
   res.status(201).json({ success: true, order });
 }
 
@@ -41,7 +53,11 @@ export async function getMyOrders(req, res) {
   }
   const driver = await getDriver(req);
   if (!driver) return res.status(404).json({ success: false, message: 'Haydovchi topilmadi' });
-  const pending = await Order.find({ status: 'pending', routeId: driver.activeRoute }).sort({ createdAt: -1 }).populate('passengerId');
+  const pending = await Order.find({
+    status: 'pending',
+    routeId: driver.activeRoute,
+    $or: [{ driverId: null }, { driverId: { $exists: false } }, { driverId: driver._id }]
+  }).sort({ createdAt: -1 }).populate('passengerId');
   const direction = driver.direction;
   const matched = pending.filter((order) => isOrderOnDriverSegment({ driver, routeId: order.routeId, direction, fromStop: order.fromStop, toStop: order.toStop }));
   res.json({ success: true, orders: matched });
