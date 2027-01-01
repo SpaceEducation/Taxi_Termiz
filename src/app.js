@@ -35,6 +35,15 @@ app.use(cors({
 app.use(express.json({ limit: '100kb' }));
 app.use(rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: 'draft-7', legacyHeaders: false }));
 
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDatabase();
+    next();
+  } catch (error) {
+    res.status(503).json({ success: false, message: 'Ma’lumotlar bazasiga ulanishda xatolik' });
+  }
+});
+
 const publicRoot = path.resolve(process.cwd(), 'public');
 app.use('/driver', express.static(path.join(publicRoot, 'driver')));
 app.use('/client', express.static(path.join(publicRoot, 'client')));

@@ -4,7 +4,7 @@ export async function apiRequest(path, { method = 'GET', body, role } = {}) {
   if (tg?.initData) headers['x-telegram-init-data'] = tg.initData;
   if (role) headers['x-telegram-role'] = role;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), 45000);
   let response;
   try {
     response = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: controller.signal });
