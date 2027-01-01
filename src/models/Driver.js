@@ -9,6 +9,7 @@ const driverSchema = new mongoose.Schema({
   carColor: { type: String, trim: true, maxlength: 40 },
   totalSeats: { type: Number, min: 1, max: 12, default: 4 },
   availableSeats: { type: Number, min: 0, max: 12, default: 4 },
+  fare: { type: Number, min: 0, max: 1000000000 },
   isActive: { type: Boolean, default: false, index: true },
   activeRoute: { type: mongoose.Schema.Types.ObjectId, ref: 'Route' },
   direction: { type: String, enum: ['forward', 'reverse'] },

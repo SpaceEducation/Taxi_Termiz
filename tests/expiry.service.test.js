@@ -174,7 +174,7 @@ function bookingFixture(type, recipient, overrides = {}) {
 
 test('booking notifications target the correct private parties with current callbacks', async () => {
   const cases = [
-    ['offer', 'driver', 'taxi', '202', '+998901234567', 'accept'],
+    ['offer', 'driver', 'taxi', '202', null, 'accept'],
     ['accepted', 'driver', 'taxi', '202', '+998901234567', 'contact'],
     ['accepted', 'passenger', 'client', '101', '+998907654321', 'contact'],
     ['rejected', 'passenger', 'client', '101', null, 'choose'],
@@ -290,4 +290,12 @@ test('completed notification failures retry for the same recipient', async () =>
     assert.deepEqual(f.messages, [[bot, chat, 'Safar yakunlandi.', {}]]);
     assert.equal(f.event.status, 'delivered');
   }
+});
+
+test('offer notifications show the quoted fare without disclosing a phone number', async () => {
+  const f = bookingFixture('offer', 'driver');
+  f.order({ quotedFare: 50000 });
+  assert.equal((await createExpiryRunner(f.deps)()).delivered, 1);
+  assert.match(f.messages[0][2], /Narx: 50,000 so‘m/);
+  assert.doesNotMatch(f.messages[0][2], /99890/);
 });

@@ -74,6 +74,7 @@ test('simultaneous repeated driver selections claim the conversation once', asyn
   t.mock.method(Passenger, 'findById', async () => ({ userId: user._id }));
   t.mock.method(Passenger, 'exists', () => query(true));
   t.mock.method(Driver, 'findOne', () => query(driver));
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1 }));
   t.mock.method(Driver, 'findById', async () => driver);
   t.mock.method(Route, 'findById', () => query(route));
   const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
@@ -89,8 +90,8 @@ test('simultaneous repeated driver selections claim the conversation once', asyn
   assert.equal(calls.filter((c) => c.method === 'answerCallbackQuery').length, 2);
   const offer = calls.find((c) => c.method === 'sendMessage' && c.chat_id === '55');
   assert.ok(offer);
-  assert.match(offer.text, /Yo‘lovchi: <b>Ali<\/b>/);
-  assert.match(offer.text, /\+123456789/);
+  assert.ok(!offer.text.includes('+123456789'));
+  assert.ok(!offer.text.includes('Ali'));
   assert.ok(!offer.parse_mode);
   const removed = calls.filter((c) => c.method === 'editMessageReplyMarkup');
   assert.equal(removed.length, 1);
@@ -110,7 +111,7 @@ test('unknown creation outcome retains its stable identity when recovery also fa
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
     if (filter['botState.step'] !== user.botState.step || filter['botState.nonce'] !== user.botState.nonce) return null;
-    user.botState = { ...update.$set.botState }; return snapshot(user);
+    user.botState = update.$set ? { ...update.$set.botState } : undefined; return snapshot(user);
   });
   t.mock.method(Passenger, 'findOne', async () => ({ _id: passengerId }));
   t.mock.method(Order, 'findById', () => query(null));
@@ -150,6 +151,7 @@ for (const scenario of ['committed', 'not committed']) {
     t.mock.method(Passenger, 'findById', async () => ({ userId: user._id }));
     t.mock.method(Passenger, 'exists', () => query(true));
     t.mock.method(Driver, 'findOne', () => query({ _id: driverId }));
+    t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1 }));
     t.mock.method(Driver, 'findById', async () => ({ userId: driverUserId }));
     t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{ name: 'A' }, { name: 'B' }] }));
     t.mock.method(Order, 'findById', () => query(order));
@@ -184,9 +186,9 @@ for (const scenario of ['committed', 'not committed']) {
 test('callback recovery completes only an exact committed request and never reassigns it', async (t) => {
   const calls = mockTelegram(t);
   const passengerId = oid(); const routeId = oid(); const driverId = oid(); const orderId = oid();
-  const state = { step: 'creating', nonce: 'claim', orderId, operation: 'create', selectedDriverId: driverId, routeId, fromStop: 0, toStop: 1, seats: 1, updatedAt: new Date() };
+  const state = { step: 'creating', nonce: 'claim', orderId, operation: 'create', selectedDriverId: driverId, routeId, fromStop: 0, toStop: 1, seats: 1, quotedFare: 12000, updatedAt: new Date() };
   const user = { _id: oid(), telegramId: '44', role: 'passenger', fullName: 'Ali', phone: '+123456789', registration: { completed: true, step: 'complete' }, botState: state };
-  let order = Order.hydrate({ _id: orderId, passengerId, routeId, fromStop: 0, toStop: 1, seats: 1, status: 'pending', botManaged: true, creationDriverId: driverId, driverId: oid() });
+  let order = Order.hydrate({ _id: orderId, passengerId, routeId, fromStop: 0, toStop: 1, seats: 1, status: 'pending', botManaged: true, creationDriverId: driverId, creationQuotedFare: 13000, driverId: oid() });
   t.mock.method(console, 'error', () => {});
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
@@ -201,6 +203,9 @@ test('callback recovery completes only an exact committed request and never reas
   await handleBookingUpdate(callback('b:old:pick:' + driverId), 'passenger');
   assert.equal(user.botState.step, 'creating');
   order.seats = 1;
+  await handleBookingUpdate(callback('b:old:pick:' + driverId, 'wrong-fare'), 'passenger');
+  assert.equal(user.botState.step, 'creating');
+  order.creationQuotedFare = 12000;
   await handleBookingUpdate(callback('b:old:pick:' + driverId, 'again'), 'passenger');
   assert.equal(user.botState.step, 'offered');
   assert.ok(calls.filter((c) => c.method === 'sendMessage').every((c) => c.chat_id === '44'));
@@ -284,7 +289,7 @@ test('history replays an active offered notification only to the original select
 test('driver configuration always performs a version write in its transaction', async (t) => {
   mockTelegram(t);
   const driverId = oid(); const routeId = oid();
-  const user = { _id: oid(), telegramId: '44', role: 'driver', fullName: 'Driver', phone: '+123456789', registration: { completed: true, step: 'complete' }, botState: { step: 'seats', nonce: 'seats', routeId, fromStop: 0, toStop: 1, updatedAt: new Date() } };
+  const user = { _id: oid(), telegramId: '44', role: 'driver', fullName: 'Driver', phone: '+123456789', registration: { completed: true, step: 'complete' }, botState: { step: 'review', nonce: 'seats', routeId, fromStop: 0, toStop: 1, seats: 4, fare: 50000, updatedAt: new Date() } };
   const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
@@ -298,7 +303,7 @@ test('driver configuration always performs a version write in its transaction', 
     assert.equal(update.$inc.__v, 1); assert.equal(options.session, session); return { matchedCount: 1, modifiedCount: 1 };
   });
   t.mock.method(mongoose, 'startSession', async () => session);
-  await handleBookingUpdate(callback('b:seats:seats:4'), 'driver');
+  await handleBookingUpdate(callback('b:seats:activate'), 'driver');
   assert.equal(user.botState, undefined);
   assert.equal(Driver.updateOne.mock.callCount(), 1);
 });
@@ -323,7 +328,7 @@ test('expiry notification goes only to the passenger if the order is still unass
 test('driver cannot reset seats while an accepted or in-progress booking exists', async (t) => {
   mockTelegram(t);
   const driverId = oid(); const routeId = oid();
-  const user = { _id: oid(), telegramId: '44', role: 'driver', fullName: 'Driver', phone: '+123456789', registration: { completed: true, step: 'complete' }, botState: { step: 'seats', nonce: 'seats', routeId, fromStop: 0, toStop: 1, updatedAt: new Date() } };
+  const user = { _id: oid(), telegramId: '44', role: 'driver', fullName: 'Driver', phone: '+123456789', registration: { completed: true, step: 'complete' }, botState: { step: 'review', nonce: 'seats', routeId, fromStop: 0, toStop: 1, seats: 4, fare: 50000, updatedAt: new Date() } };
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
     if (filter['botState.step'] !== user.botState.step || filter['botState.nonce'] !== user.botState.nonce) return null;
@@ -341,8 +346,8 @@ test('driver cannot reset seats while an accepted or in-progress booking exists'
     return query({ _id: oid() });
   });
   t.mock.method(mongoose, 'startSession', async () => ({ async withTransaction(fn) { await fn(); }, async endSession() {} }));
-  await handleBookingUpdate(callback('b:seats:seats:4'), 'driver');
-  assert.equal(user.botState.step, 'seats');
+  await handleBookingUpdate(callback('b:seats:activate'), 'driver');
+  assert.equal(user.botState.step, 'review');
 });
 
 test('contact details are only shown to an authorized party of an accepted order', async (t) => {
@@ -415,6 +420,67 @@ test('passenger confirms the journey before seeing complete driver details and c
   assert.ok(empty.reply_markup.inline_keyboard.flat().some((b) => b.text === 'Qayta qidirish'));
 });
 
+test('priced selections are signed, reject stale or forged fares, and display the committed snapshot', async (t) => {
+  const calls = mockTelegram(t);
+  const passengerId = oid(); const routeId = oid(); const driverId = oid(); const ownerId = oid();
+  const user = { _id: oid(), telegramId: '44', role: 'passenger', fullName: 'Ali', phone: '+123456789',
+    registration: { completed: true, step: 'complete' }, botState: { step: 'drivers', nonce: '123456789abc', routeId,
+      fromStop: 0, toStop: 1, seats: 1, updatedAt: new Date() } };
+  const route = { _id: routeId, name: 'Route', isActive: true, orderedStops: [{ name: 'A' }, { name: 'B' }] };
+  const driver = { _id: driverId, userId: ownerId, fare: 1000000000, carModel: 'Car', carNumber: '12345', fromStopIndex: 0, toStopIndex: 1, availableSeats: 2 };
+  let order; let fences = 0;
+  t.mock.method(User, 'findOne', async () => snapshot(user));
+  t.mock.method(User, 'findById', async (id) => String(id) === ownerId ? { telegramId: '55', fullName: 'Driver' } : user);
+  t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
+    if (filter['botState.step'] !== user.botState.step || filter['botState.nonce'] !== user.botState.nonce) return null;
+    user.botState = { ...update.$set.botState }; return snapshot(user);
+  });
+  t.mock.method(User, 'updateOne', async (filter) => {
+    assert.equal(filter['botState.quotedFare'], user.botState.quotedFare ?? null);
+    return { matchedCount: 1 };
+  });
+  t.mock.method(Passenger, 'findOne', async () => ({ _id: passengerId }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Driver, 'find', async () => [driver]);
+  t.mock.method(Driver, 'findOne', (filter) => query(filter.fare === driver.fare ? driver : null));
+  t.mock.method(Driver, 'updateOne', async (filter) => { fences++; return { matchedCount: filter.fare === driver.fare ? 1 : 0 }; });
+  t.mock.method(Driver, 'findById', async () => driver);
+  t.mock.method(Route, 'findOne', async () => route);
+  t.mock.method(Route, 'findById', () => query(route));
+  t.mock.method(Order, 'findById', () => query(order));
+  t.mock.method(Order, 'create', async ([doc]) => { order = Order.hydrate(doc.toObject()); return [order]; });
+  t.mock.method(Order, 'findOne', async () => order);
+  t.mock.method(Order, 'find', () => ({ sort: () => ({ limit: async () => order ? [order] : [] }) }));
+  t.mock.method(mongoose, 'startSession', async () => ({ async withTransaction(fn) { await fn(); }, async endSession() {} }));
+  const lastList = () => calls.filter((c) => c.method === 'sendMessage' && c.reply_markup?.inline_keyboard?.flat().some((b) => b.callback_data.includes(':pick:'))).at(-1);
+  const pick = () => lastList().reply_markup.inline_keyboard.flat().find((b) => b.callback_data.includes(':pick:')).callback_data;
+  await handleBookingUpdate(message('continue'), 'passenger');
+  let data = pick();
+  assert.equal(Buffer.byteLength(data), 64);
+  assert.match(lastList().text, /Narx: 1,000,000,000 so‘m/);
+  await handleBookingUpdate(callback(data.replace(':1000000000:', ':999999999:')), 'passenger');
+  assert.equal(user.botState.step, 'drivers');
+  assert.equal(fences, 0);
+  // An old unpriced callback must not bypass a driver's configured fare.
+  await handleBookingUpdate(callback(`b:${user.botState.nonce}:pick:${driverId}`), 'passenger');
+  assert.equal(user.botState.step, 'drivers'); assert.equal(order, undefined);
+  data = pick(); driver.fare = 50000;
+  await handleBookingUpdate(callback(data), 'passenger');
+  assert.equal(user.botState.step, 'drivers'); assert.equal(order, undefined);
+  data = pick();
+  assert.match(lastList().text, /Narx: 50,000 so‘m/);
+  await handleBookingUpdate(callback(data), 'passenger');
+  assert.equal(user.botState.step, 'offered'); assert.equal(user.botState.quotedFare, 50000);
+  assert.equal(order.quotedFare, 50000); assert.equal(order.creationQuotedFare, 50000);
+  assert.ok(calls.some((c) => c.chat_id === '55' && /Narx: 50,000 so‘m/.test(c.text)));
+  assert.ok(calls.some((c) => c.chat_id === '44' && /Buyurtma haydovchiga yuborildi.*\nNarx: 50,000 so‘m/.test(c.text)));
+  driver.fare = 90000;
+  await handleBookingUpdate(message('Buyurtmalarim'), 'passenger');
+  const history = calls.filter((c) => c.chat_id === '44' && /Holat:/.test(c.text)).at(-1);
+  assert.match(history.text, /Narx: 50,000 so‘m/);
+  assert.doesNotMatch(history.text, /90,000|joriy narxi/);
+});
+
 test('a rejection notifies only the passenger with actionable choose and cancel buttons', async (t) => {
   const calls = mockTelegram(t);
   const driverId = oid(); const passengerId = oid(); const orderId = oid(); const passengerUserId = oid();
@@ -455,7 +521,7 @@ test('support menu is present, and oversized UTF-8 callbacks are rejected', asyn
   assert.match(calls.at(-1).text, /eskirgan/);
 });
 
-test('pending history exposes sanitized passenger details only for the assigned driver', async (t) => {
+test('pending history does not expose passenger contact details', async (t) => {
   const calls = mockTelegram(t);
   const driverId = oid(); const passengerId = oid(); const orderId = oid();
   const user = { _id: oid(), telegramId: '44', role: 'driver', fullName: 'Driver', phone: '+123456789', registration: { completed: true, step: 'complete' } };
@@ -471,7 +537,7 @@ test('pending history exposes sanitized passenger details only for the assigned 
   t.mock.method(Route, 'findById', async () => ({ name: 'Route', orderedStops: [{ name: 'A' }, { name: 'B' }] }));
   await handleBookingUpdate({ message: { from: { id: 44 }, chat: { id: 44, type: 'private' }, text: 'Buyurtmalarim' } }, 'driver');
   const offer = calls.filter((c) => c.method === 'sendMessage').at(-1);
-  assert.match(offer.text, /Yo‘lovchi: Ali Injected\nTelefon: —/);
+  assert.ok(!offer.text.includes('Ali'));
   assert.ok(!offer.text.includes('+123456789'));
   assert.equal(offer.chat_id, '44');
 });
@@ -612,6 +678,7 @@ test('failed markup removal does not prevent the order from being committed', as
   t.mock.method(Passenger, 'findOne', async () => ({ _id: passengerId }));
   t.mock.method(Passenger, 'exists', () => query(true));
   t.mock.method(Driver, 'findOne', () => query({ _id: driverId }));
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1 }));
   t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
   t.mock.method(Order, 'findById', () => query(null));
   t.mock.method(Order, 'create', async ([fields]) => [fields]);
@@ -636,13 +703,13 @@ test('role menus expose required entries and passenger booking aliases start the
   assert.deepEqual(calls.at(-1).reply_markup.keyboard.flat().map((b) => b.text), ['Taksi chaqirish', 'Buyurtmalarim', 'Profilim', 'Yordam']);
   for (const text of ['Taksi chaqirish', 'Buyurtma berish']) {
     await handleBookingUpdate(message(text), 'passenger');
-    assert.equal(user.botState.step, 'route');
-    assert.match(calls.at(-1).text, /Yo‘nalishni tanlang/);
+    assert.equal(user.botState.step, 'choice');
+    assert.match(calls.at(-1).text, /tanlash usulini/);
   }
   user.role = 'driver'; user.botState = undefined;
   await handleBookingUpdate(message('/menu'), 'driver');
   const driverMenu = calls.at(-1).reply_markup.keyboard.flat().map((b) => b.text);
-  for (const text of ['Ishni boshlash', 'Ishni to‘xtatish', 'Faol buyurtmalar', 'Buyurtmalar tarixi', 'Yo‘nalishim', 'Avtomobilim', 'Profilim', 'Yordam']) assert.ok(driverMenu.includes(text), text);
+  assert.deepEqual(driverMenu, ['🟢 Ishni boshlash']);
 });
 
 test('driver route and car views show saved information and guide safe reconfiguration', async (t) => {
@@ -654,8 +721,8 @@ test('driver route and car views show saved information and guide safe reconfigu
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(Driver, 'findOne', async () => driver);
   t.mock.method(User, 'findOneAndUpdate', async (filter, update) => {
-    assert.deepEqual(filter['botState.step'], { $ne: 'creating' });
-    user.botState = { ...update.$set.botState }; return snapshot(user);
+    if (update.$set) assert.deepEqual(filter['botState.step'], { $exists: false });
+    user.botState = update.$set ? { ...update.$set.botState } : undefined; return snapshot(user);
   });
   t.mock.method(Route, 'findById', async () => route);
   t.mock.method(Route, 'find', () => ({ sort: () => ({ limit: async () => [route] }) }));
@@ -670,9 +737,10 @@ test('driver route and car views show saved information and guide safe reconfigu
   assert.match(carButton.text, /Sig‘imni o‘zgartirish/);
   for (const data of [routeButton.callback_data, carButton.callback_data]) {
     await handleBookingUpdate(callback(data), 'driver');
-    assert.equal(user.botState.step, 'route');
+    assert.equal(user.botState.step, 'originRegion');
     assert.ok(calls.some((c) => /faoliyat boshlanadi/.test(c.text || '')));
-    assert.match(calls.filter((c) => c.method === 'sendMessage').at(-1).text, /Yo‘nalishni tanlang/);
+    assert.match(calls.filter((c) => c.method === 'sendMessage').at(-1).text, /Viloyatni tanlang/);
+    await handleBookingUpdate(callback(`b:${user.botState.nonce}:cancel`), 'driver');
   }
   driver.activeRoute = undefined;
   await handleBookingUpdate(message('Yo‘nalishim'), 'driver');
@@ -727,21 +795,22 @@ test('old and new driver start, stop and route setup aliases remain functional',
   t.mock.method(User, 'findOne', async () => snapshot(user));
   t.mock.method(Driver, 'findOne', async () => driver);
   t.mock.method(Driver, 'updateOne', async (filter, update) => { assert.equal(filter._id, driverId); return { matchedCount: 1, value: update.$set.isActive }; });
+  t.mock.method(Order, 'find', () => ({ sort: () => ({ limit: async () => [] }) }));
   t.mock.method(Route, 'findOne', async () => ({ _id: routeId, orderedStops: [{}, {}] }));
   t.mock.method(Route, 'find', () => ({ sort: () => ({ limit: async () => [] }) }));
-  t.mock.method(User, 'findOneAndUpdate', async (filter, update) => { user.botState = update.$set.botState; return snapshot(user); });
+  t.mock.method(User, 'findOneAndUpdate', async (filter, update) => { user.botState = update.$set ? update.$set.botState : undefined; return snapshot(user); });
   for (const text of ['Ishni boshlash', 'Faollashtirish']) {
     await handleBookingUpdate(message(text), 'driver');
-    assert.match(calls.at(-1).text, /Faollashtirildi/);
-    assert.equal(Driver.updateOne.mock.calls.at(-1).arguments[1].$set.isActive, true);
+    assert.equal(user.botState.step, 'originRegion');
+    assert.equal(Driver.updateOne.mock.callCount(), 0);
   }
   for (const text of ['Ishni to‘xtatish', 'Faollikni to‘xtatish']) {
     await handleBookingUpdate(message(text), 'driver');
-    assert.match(calls.at(-1).text, /to‘xtatildi/);
+    assert.ok(calls.some((call) => /to‘xtatildi/.test(call.text)));
     assert.equal(Driver.updateOne.mock.calls.at(-1).arguments[1].$set.isActive, false);
   }
   await handleBookingUpdate(message('Yo‘nalishni sozlash'), 'driver');
-  assert.equal(user.botState.step, 'route');
+  assert.equal(user.botState.step, 'originRegion');
 });
 
 for (const activeStatus of [null, 'accepted', 'in_progress']) {
@@ -776,12 +845,14 @@ for (const activeStatus of [null, 'accepted', 'in_progress']) {
     t.mock.method(mongoose, 'startSession', async () => session);
     await handleBookingUpdate(message('Avtomobilim'), 'driver');
     await handleBookingUpdate(callback(calls.at(-1).reply_markup.inline_keyboard[0][0].callback_data), 'driver');
-    for (const action of [`route:${routeId}`, 'from:0', 'to:1', 'seats:6']) {
+    for (const action of ['back', 'legacy', `route:${routeId}`, 'from:0', 'to:1', 'seats:6']) {
       await handleBookingUpdate(callback(`b:${user.botState.nonce}:${action}`), 'driver');
     }
+    await handleBookingUpdate({ message: { message_id: 124, from: { id: 44 }, chat: { id: 44, type: 'private' }, text: '50000' } }, 'driver');
+    await handleBookingUpdate(callback(`b:${user.botState.nonce}:activate`), 'driver');
     assert.equal(Driver.updateOne.mock.callCount(), 1);
     if (activeStatus) {
-      assert.equal(user.botState.step, 'seats');
+      assert.equal(user.botState.step, 'review');
       assert.ok(calls.some((c) => /Faol buyurtmalar/.test(c.text || '')));
     } else {
       assert.equal(user.botState, undefined);
@@ -797,7 +868,7 @@ test('route configuration callback cannot be used by a passenger or replace an u
   t.mock.method(Passenger, 'findOne', async () => ({ _id: oid() }));
   t.mock.method(Driver, 'findOne', async () => ({ _id: oid(), carModel: 'Car', carNumber: '12345' }));
   t.mock.method(User, 'findOneAndUpdate', async (filter) => {
-    assert.deepEqual(filter['botState.step'], { $ne: 'creating' }); return null;
+    assert.deepEqual(filter['botState.step'], { $nin: ['creating', 'resolving'] }); return null;
   });
   await handleBookingUpdate(callback('m:route'), 'passenger');
   assert.equal(User.findOneAndUpdate.mock.callCount(), 0);
@@ -808,12 +879,12 @@ test('route configuration callback cannot be used by a passenger or replace an u
   assert.match(calls.at(-1).text, /eskirgan/);
 });
 
-function assignmentFixture(t, { excluded = false, conflict = false, fail = false } = {}) {
+function assignmentFixture(t, { excluded = false, conflict = false, fail = false, quotedFare, fareQuoteVersion } = {}) {
   const calls = mockTelegram(t);
   const passengerId = oid(); const routeId = oid(); const driverId = oid(); const orderId = oid();
   const user = { _id: oid(), telegramId: '44', role: 'passenger', fullName: 'Ali', phone: '+123456789',
     registration: { completed: true, step: 'complete' }, botState: { step: 'creating', nonce: 'claim',
-      operation: 'assign', orderId, selectedDriverId: driverId, routeId, fromStop: 0, toStop: 1, seats: 2, updatedAt: new Date() } };
+      operation: 'assign', orderId, selectedDriverId: driverId, routeId, fromStop: 0, toStop: 1, seats: 2, quotedFare, fareQuoteVersion, updatedAt: new Date() } };
   let order = { _id: orderId, passengerId, routeId, fromStop: 0, toStop: 1, seats: 2,
     status: 'pending', botManaged: true, excludedDriverIds: excluded ? [driverId] : [] };
   const session = { async withTransaction(fn, options) {
@@ -826,6 +897,7 @@ function assignmentFixture(t, { excluded = false, conflict = false, fail = false
   t.mock.method(User, 'updateOne', async (filter, update, options) => {
     assert.equal(filter['botState.operation'], 'assign'); assert.equal(filter['botState.nonce'], 'claim');
     assert.equal(String(filter['botState.orderId']), orderId); assert.equal(String(filter['botState.selectedDriverId']), driverId);
+    assert.equal(filter['botState.quotedFare'], quotedFare ?? null);
     assert.equal(update.$inc.__v, 1); assert.equal(options.session, session);
     return { matchedCount: user.botState?.nonce === 'claim' ? 1 : 0 };
   });
@@ -839,8 +911,9 @@ function assignmentFixture(t, { excluded = false, conflict = false, fail = false
   t.mock.method(Driver, 'findOne', (filter) => {
     assert.equal(String(filter._id), driverId); assert.equal(filter.direction, 'forward');
     assert.equal(filter.availableSeats.$gte, 2);
-    return query(fail ? null : { _id: driverId });
+    return query(fail ? null : { _id: driverId, fare: quotedFare });
   });
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1 }));
   t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
   t.mock.method(Order, 'findById', () => {
     const q = query(order);
@@ -852,7 +925,7 @@ function assignmentFixture(t, { excluded = false, conflict = false, fail = false
     if (filter.routeId) {
       assert.equal(String(filter.passengerId), passengerId); assert.equal(String(filter._id), orderId);
       assert.equal(filter.driverId, null); assert.equal(String(filter.excludedDriverIds.$ne), driverId);
-      return query(order);
+      return query(order.status === 'pending' && !order.driverId && !order.excludedDriverIds.some((id) => String(id) === driverId) ? order : null);
     }
     return query(filter.passengerId === passengerId ? order : null);
   });
@@ -889,6 +962,40 @@ test('assignment conflict is resolved by a fresh majority read without a second 
   assert.equal(f.user.botState.step, 'offered');
   assert.equal(Order.findById.mock.callCount(), 2);
   assert.equal(Order.findOneAndUpdate.mock.callCount(), 1);
+});
+
+test('priced assignment recovery uses the saved fare and refuses a conflicting committed quote', async (t) => {
+  const f = assignmentFixture(t, { quotedFare: 25000 });
+  Object.assign(f.getOrder(), { driverId: f.driverId, quotedFare: 30000, offerExpiresAt: new Date(Date.now() + 60000) });
+  await handleBookingUpdate(message('/menu'), 'passenger');
+  assert.equal(f.user.botState.step, 'creating');
+  assert.equal(NotificationOutbox.create.mock.callCount(), 0);
+  f.getOrder().quotedFare = 25000;
+  await handleBookingUpdate(message('/menu'), 'passenger');
+  assert.equal(f.user.botState.step, 'offered');
+  assert.equal(f.user.botState.quotedFare, 25000);
+});
+
+test('a stale priced assignment restores selection behind the claim fence', async (t) => {
+  const f = assignmentFixture(t, { quotedFare: 25000, fail: true });
+  t.mock.method(Route, 'findOne', async () => ({ _id: f.user.botState.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Driver, 'find', async () => []);
+  await handleBookingUpdate(message('/menu'), 'passenger');
+  assert.equal(f.user.botState.step, 'drivers');
+  assert.equal(String(f.user.botState.orderId), f.orderId);
+  assert.equal(f.user.botState.quotedFare, undefined);
+  assert.equal(f.getOrder().driverId, undefined);
+  assert.ok(f.calls.some((c) => /narx o‘zgardi/.test(c.text || '')));
+});
+
+test('a newly selected fareless driver can be reselected if its fare becomes unavailable', async (t) => {
+  const f = assignmentFixture(t, { fareQuoteVersion: 1, fail: true });
+  t.mock.method(Route, 'findOne', async () => ({ _id: f.user.botState.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Driver, 'find', async () => []);
+  await handleBookingUpdate(message('/menu'), 'passenger');
+  assert.equal(f.user.botState.step, 'drivers');
+  assert.equal(String(f.user.botState.orderId), f.orderId);
+  assert.equal(f.getOrder().driverId, undefined);
 });
 
 test('expired or rejected assignment is never retried', async (t) => {

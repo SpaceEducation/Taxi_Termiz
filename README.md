@@ -52,6 +52,10 @@ Haydovchi va yo‘lovchi shaxsiy chatda `/start` orqali botning o‘zida ro‘yx
 
 Haydovchi yo‘nalish va sig‘imni tanlab faollashadi; yo‘lovchi yo‘nalish va o‘rinlarni tasdiqlab haydovchini tanlaydi. Taklif ikki daqiqa davomida qabul qilinishi mumkin. Bekor qilish band qilingan joylarni qaytaradi; safarni yakunlash esa o‘rinlarni keyingi yo‘nalish sozlanguncha bandligicha qoldiradi. Faol buyurtmalar mavjud bo‘lsa sig‘im va yo‘nalishni qayta sozlash bloklanadi.
 
+Haydovchi `Ishni boshlash` orqali jo‘nash va borish hududi hamda shahar/tumanni, sig‘imni va so‘mdagi narxni kiritib tasdiqlaydi. Keyin ishni tugatish, profil sozlamalari, balans, faol buyurtmalar, tarix va yordam menyusi ko‘rinadi. Balans hozircha amalga oshirilmagan, to‘lov yechilmaydi.
+
+O‘zbekiston bo‘ylab tanlovdagi manzillar katalogi manbasi va cheklovlari [src/data/README.md](src/data/README.md) faylida. Ushbu yo‘nalishlar faqat aniq jo‘nash–borish juftligi bo‘yicha moslashadi; oraliq manzillar yoki avvalgi yo‘nalish zanjiri bilan avtomatik birlashtirilmaydi. Avvalgi yo‘nalishlar alohida tanlov sifatida saqlanadi. Narxning pul birligi so‘m; hisob-kitob yoki to‘lov funksiyasi qo‘shilmagan.
+
 Telefon raqami faqat buyurtma ishtirokchilariga oddiy matn sifatida ko‘rsatiladi. `tel:` inline tugmasining Android va iOS Telegram versiyalarida ishlashi tekshirilmagan; avtomatik qo‘ng‘iroq va’da qilinmaydi. Yordam aloqasi uchun `BOT_SUPPORT_CONTACT` sozlanadi.
 
 Avtomatlashtirilgan lokal tekshiruvlar: `npm test` va `npm run check`. Oddiy testlar tashqi xizmatlarni taqlid qiladi; `MONGODB_TEST_URI` ko‘rsatilsa, integratsiya testlari alohida vaqtinchalik bazalar yaratib o‘chiradi. Ishlab chiqarish bazasidan test uchun foydalanmang.

@@ -4,6 +4,8 @@ const orderSchema = new mongoose.Schema({
   passengerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Passenger', required: true, index: true },
   driverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Driver' },
   creationDriverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Driver' },
+  quotedFare: { type: Number, min: 0, max: 1000000000, validate: Number.isSafeInteger },
+  creationQuotedFare: { type: Number, min: 0, max: 1000000000, validate: Number.isSafeInteger },
   offerExpiresAt: { type: Date },
   botManaged: { type: Boolean, default: false },
   excludedDriverIds: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Driver' }], default: [] },

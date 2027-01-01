@@ -61,7 +61,9 @@ async function prepareNotification(event, deps) {
     if (!pUser || pUser.role !== 'passenger') throw new Error('Passenger unavailable');
     const route = await routes.findById(order.routeId);
     if (!route) throw new Error('Route unavailable');
-    text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${plain(route.name, 60)}: ${plain(route.orderedStops?.[order.fromStop]?.name, 60)} → ${plain(route.orderedStops?.[order.toStop]?.name, 60)}\nO‘rin: ${order.seats}\nYo‘lovchi: ${plain(pUser.fullName)}\nTelefon: ${phone(pUser.phone)}`;
+    const fare = Number.isSafeInteger(order.quotedFare) && order.quotedFare >= 0 ? `\nNarx: ${order.quotedFare.toLocaleString('en-US')} so‘m` : '';
+    const title = route.kind === 'point_to_point' ? 'Aniq yo‘nalish' : plain(route.name, 60);
+    text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${title}: ${plain(route.orderedStops?.[order.fromStop]?.name, 60)} → ${plain(route.orderedStops?.[order.toStop]?.name, 60)}\nO‘rin: ${order.seats}${fare}\nYo‘lovchi: ${plain(pUser.fullName)}`;
     extra = inline([[button('Qabul qilish', 'accept', event.orderId), button('Rad etish', 'reject', event.orderId)]]);
   } else if (type === 'accepted') {
     if (!pUser || pUser.role !== 'passenger' || !dUser || dUser.role !== 'driver') throw new Error('Booking party unavailable');

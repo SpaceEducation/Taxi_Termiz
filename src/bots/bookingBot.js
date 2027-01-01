@@ -1,12 +1,14 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import mongoose from 'mongoose';
+import { env } from '../config/env.js';
 import User from '../models/User.js';
 import Driver from '../models/Driver.js';
 import Passenger from '../models/Passenger.js';
 import Route from '../models/Route.js';
 import Order from '../models/Order.js';
-import NotificationOutbox from '../models/NotificationOutbox.js';
 import * as booking from '../services/bookingService.js';
+import { regions, getRegion, getPlaces, getPlace } from '../services/placeCatalog.js';
+import { ensurePointRoute, findPointRoute } from '../services/pointRouteService.js';
 import { handleRegistration } from './registration.js';
 import { sendMessage, answerCallbackQuery, editMessageReplyMarkup } from './botManager.js';
 
@@ -22,10 +24,26 @@ const phone = (value) => {
 };
 const inline = (rows) => ({ reply_markup: { inline_keyboard: rows } });
 const button = (text, data) => ({ text: label(text), callback_data: data });
-const menu = (role) => ({ reply_markup: { resize_keyboard: true, keyboard: role === 'driver'
-  ? [[{ text: 'Ishni boshlash' }, { text: 'Ishni to‘xtatish' }], [{ text: 'Faol buyurtmalar' }, { text: 'Buyurtmalar tarixi' }], [{ text: 'Yo‘nalishim' }, { text: 'Avtomobilim' }], [{ text: 'Profilim' }, { text: 'Yordam' }]]
+const menu = (role, profile) => ({ reply_markup: { resize_keyboard: true, keyboard: role === 'driver'
+  ? (profile?.isActive ? [[{ text: '🔴 Ishni tugatish' }], [{ text: '⚙️ Profil sozlamalari' }, { text: '💰 Balans' }], [{ text: 'Faol buyurtmalar' }, { text: 'Buyurtmalar tarixi' }], [{ text: 'Yordam' }]] : [[{ text: '🟢 Ishni boshlash' }]])
   : [[{ text: 'Taksi chaqirish' }, { text: 'Buyurtmalarim' }], [{ text: 'Profilim' }, { text: 'Yordam' }]] } });
 const isId = (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
+const fareText = (fare) => Number.isSafeInteger(fare) && fare >= 0 && fare <= 1000000000 ? `\nNarx: ${fare.toLocaleString('en-US')} so‘m` : '';
+// The compact tag binds the displayed fare to this passenger and menu nonce.
+// Never issue a priced callback without a configured bot token.
+function quoteTag(user, token, driverId, fare) {
+  if (!env.clientBotToken) return null;
+  return createHmac('sha256', env.clientBotToken).update(`${user._id}:${token}:${driverId}:${fare}`).digest('base64url').slice(0, 8);
+}
+function validQuoteTag(user, token, driverId, fare, tag) {
+  const expected = quoteTag(user, token, driverId, fare);
+  return !!expected && typeof tag === 'string' && /^[A-Za-z0-9_-]{8}$/.test(tag) &&
+    timingSafeEqual(Buffer.from(expected), Buffer.from(tag));
+}
+const routeName = (route) => route?.kind === 'point_to_point' ? 'Aniq yo‘nalish' : label(route?.name);
+const stateData = (state) => ({ routeId: state.routeId, fromStop: state.fromStop, toStop: state.toStop, seats: state.seats,
+  orderId: state.orderId, originRegion: state.originRegion, originPlace: state.originPlace, destRegion: state.destRegion,
+  destPlace: state.destPlace, fare: state.fare, fareAfterMessageId: state.fareAfterMessageId, nationwide: state.nationwide, noRoute: state.noRoute });
 
 // Telegram delivery is best effort: an already committed booking must not be repeated
 // merely because Telegram was unavailable. History is the recovery path.
@@ -41,8 +59,8 @@ async function profileFor(user, role) {
   return profile;
 }
 
-async function setState(user, state, expected) {
-  const filter = { _id: user._id, ...(expected ? { 'botState.step': expected.step, 'botState.nonce': expected.nonce } : { 'botState.step': { $ne: 'creating' } }) };
+async function setState(user, state, expected, idleOnly = false) {
+  const filter = { _id: user._id, ...(expected ? { 'botState.step': expected.step, 'botState.nonce': expected.nonce } : { 'botState.step': idleOnly ? { $exists: false } : { $nin: ['creating', 'resolving'] } }) };
   return User.findOneAndUpdate(filter, { $set: { botState: { ...state, nonce: nonce(), updatedAt: new Date() } } }, { new: true, runValidators: true });
 }
 
@@ -52,15 +70,43 @@ async function clearState(user, expected) {
 
 async function renderState(user, role, profile, requestedPage = 0) {
   const state = user.botState;
-  if (!state?.step) return deliver(botFor(role), user.telegramId, 'Bosh menyu.', menu(role));
-  if (state.step === 'creating') return deliver(botFor(role), user.telegramId, 'So‘rov tekshirilmoqda. Agar uzoq davom etsa, yordam xizmatiga murojaat qiling.', menu(role));
-  if (state.step === 'offered') return deliver(botFor(role), user.telegramId, 'Buyurtma yuborilgan. Holatini Buyurtmalarim orqali ko‘ring.', menu(role));
+  if (!state?.step) return deliver(botFor(role), user.telegramId, 'Bosh menyu.', menu(role, profile));
+  if (['creating', 'resolving'].includes(state.step)) return deliver(botFor(role), user.telegramId, 'So‘rov tekshirilmoqda. Agar uzoq davom etsa, yordam xizmatiga murojaat qiling.', menu(role, profile));
+  if (state.step === 'offered') return deliver(botFor(role), user.telegramId, 'Buyurtma yuborilgan. Holatini Buyurtmalarim orqali ko‘ring.', menu(role, profile));
   const prefix = `b:${state.nonce}:`;
   const rows = [];
   let title;
-  if (state.step === 'route') {
+  if (state.step === 'settings' && role === 'driver') {
+    title = `Ism: ${plain(user.fullName)}\nTelefon: ${phone(user.phone)}\nAvtomobil: ${label(profile.carModel)} ${label(profile.carNumber)}${profile.carColor ? `\nRang: ${label(profile.carColor)}` : ''}\nSig‘im: ${profile.totalSeats ?? '—'}`;
+    rows.push([button('Yo‘nalishni o‘zgartirish', `${prefix}settingsRoute`)]);
+  } else if (state.step === 'choice') {
+    title = 'Yo‘nalish tanlash usulini tanlang:';
+    rows.push([button('🇺🇿 O‘zbekiston bo‘ylab', `${prefix}nation`)], [button('Mavjud yo‘nalishlar', `${prefix}legacy`)]);
+  } else if (['originRegion', 'destRegion'].includes(state.step)) {
+    title = state.step === 'originRegion' ? 'Qayerdan? Viloyatni tanlang:' : 'Qayerga? Viloyatni tanlang:';
+    for (const region of regions) rows.push([button(region.name, `${prefix}region:${region.id}`)]);
+  } else if (['originPlace', 'destPlace'].includes(state.step)) {
+    title = state.noRoute ? 'Bu yo‘nalishda hozir haydovchi yo‘q. Boshqa manzil tanlang yoki orqaga qayting:' : 'Shahar yoki tumanni tanlang:';
+    const regionId = state.step === 'originPlace' ? state.originRegion : state.destRegion;
+    for (const place of getPlaces(regionId)) {
+      if (state.step !== 'destPlace' || place.id !== state.originPlace) rows.push([button(place.name, `${prefix}place:${place.id}`)]);
+    }
+  } else if (state.step === 'fare' && role === 'driver') {
+    title = 'Narxni so‘mda butun son bilan kiriting (0–1 000 000 000):';
+  } else if (state.step === 'seats' && state.nationwide && role === 'driver') {
+    title = 'Avtomobil sig‘imini tanlang:';
+    for (let i = 1; i <= 12; i += 3) rows.push([i, i + 1, i + 2].map((n) => button(String(n), `${prefix}seats:${n}`)));
+  } else if (state.step === 'review' && role === 'driver') {
+    const from = getPlace(state.originPlace); const to = getPlace(state.destPlace);
+    if (state.nationwide && (!from || !to)) return deliver('taxi', user.telegramId, 'Manzil mavjud emas. Bekor qilib qaytadan boshlang.', inline([[button('Bekor qilish', `${prefix}cancel`)]]));
+    const route = !state.nationwide && await Route.findOne({ _id: state.routeId, isActive: true });
+    if (!state.nationwide && !route) return deliver('taxi', user.telegramId, 'Yo‘nalish mavjud emas.', inline([[button('Bekor qilish', `${prefix}cancel`)]]));
+    const trip = state.nationwide ? `${label(from.name)} (${label(getRegion(from.regionId)?.name)}) → ${label(to.name)} (${label(getRegion(to.regionId)?.name)})` : `${label(route.orderedStops[state.fromStop]?.name)} → ${label(route.orderedStops[state.toStop]?.name)}`;
+    title = `Sozlamalarni tasdiqlang:\n${trip}\nSig‘im: ${state.seats}${fareText(state.fare)}`;
+    rows.push([button('✅ Tasdiqlash', `${prefix}activate`)]);
+  } else if (state.step === 'route') {
     title = 'Yo‘nalishni tanlang:';
-    const routes = await Route.find({ isActive: true }).sort({ name: 1 }).limit(50);
+    const routes = await Route.find({ isActive: true, kind: { $ne: 'point_to_point' } }).sort({ name: 1 }).limit(50);
     for (const route of routes) rows.push([button(route.name, `${prefix}route:${route._id}`)]);
   } else {
     const route = await Route.findOne({ _id: state.routeId, isActive: true });
@@ -72,7 +118,7 @@ async function renderState(user, role, profile, requestedPage = 0) {
       });
     } else if (state.step === 'seats') {
       if (role === 'passenger' && state.seats) {
-        title = `Safarni tasdiqlang:\nYo‘nalish: ${label(route.name)}\n${label(route.orderedStops[state.fromStop]?.name)} → ${label(route.orderedStops[state.toStop]?.name)}\nO‘rin: ${state.seats}`;
+        title = `Safarni tasdiqlang:\nYo‘nalish: ${routeName(route)}\n${label(route.orderedStops[state.fromStop]?.name)} → ${label(route.orderedStops[state.toStop]?.name)}\nO‘rin: ${state.seats}`;
         rows.push([button('Tasdiqlash', `${prefix}confirm`)]);
       } else {
         title = role === 'driver' ? 'Avtomobil sig‘imini tanlang:' : 'Nechta o‘rin kerak?';
@@ -97,8 +143,13 @@ async function renderState(user, role, profile, requestedPage = 0) {
       for (const [index, driver] of drivers.slice(page * 8, page * 8 + 8).entries()) {
         const owner = await User.findById(driver.userId);
         const number = page * 8 + index + 1;
-        title += `\n\n${number}. ${plain(owner?.fullName).slice(0, 120)}\nAvtomobil: ${plain(driver.carModel).slice(0, 80)}\nDavlat raqami: ${plain(driver.carNumber).slice(0, 30)}\nYo‘nalish: ${label(route.name)}: ${label(route.orderedStops[driver.fromStopIndex]?.name)} → ${label(route.orderedStops[driver.toStopIndex]?.name)}\nBo‘sh o‘rin: ${driver.availableSeats}`;
-        rows.push([button(`${number}-haydovchini tanlash`, `${prefix}pick:${driver._id}`)]);
+        const price = fareText(driver.fare);
+        if (driver.fare != null && !price) continue;
+        const tag = price && quoteTag(user, state.nonce, String(driver._id), driver.fare);
+        const data = `${prefix}pick:${driver._id}${price ? `:${driver.fare}:${tag}` : ''}`;
+        if ((price && !tag) || Buffer.byteLength(data, 'utf8') > 64) continue;
+        title += `\n\n${number}. ${plain(owner?.fullName).slice(0, 120)}\nAvtomobil: ${plain(driver.carModel).slice(0, 80)}\nDavlat raqami: ${plain(driver.carNumber).slice(0, 30)}\nYo‘nalish: ${routeName(route)}: ${label(route.orderedStops[driver.fromStopIndex]?.name)} → ${label(route.orderedStops[driver.toStopIndex]?.name)}\nBo‘sh o‘rin: ${driver.availableSeats}${price}`;
+        rows.push([button(`${number}-haydovchini tanlash`, data)]);
       }
       if (drivers.length > 8) {
         title += `\n\nSahifa: ${page + 1}/${Math.ceil(drivers.length / 8)}`;
@@ -113,7 +164,7 @@ async function renderState(user, role, profile, requestedPage = 0) {
       }
     }
   }
-  if (state.step !== 'route' && !state.orderId) rows.push([button('⬅️ Orqaga', `${prefix}back`)]);
+  if (!['choice', 'settings'].includes(state.step) && !state.orderId) rows.push([button('⬅️ Orqaga', `${prefix}back`)]);
   if (state.orderId) rows.push([button('Buyurtmani bekor qilish', `o:cancel:${state.orderId}`)]);
   rows.push([button(state.orderId ? 'Tanlashni bekor qilish' : 'Bekor qilish', `${prefix}cancel`)]);
   await deliver(botFor(role), user.telegramId, title || 'Tanlang:', inline(rows));
@@ -121,13 +172,7 @@ async function renderState(user, role, profile, requestedPage = 0) {
 
 async function orderSummary(order) {
   const route = await Route.findById(order.routeId);
-  return `${label(route?.name)}: ${label(route?.orderedStops?.[order.fromStop]?.name)} → ${label(route?.orderedStops?.[order.toStop]?.name)}\nO‘rin: ${order.seats}\nHolat: ${order.status}`;
-}
-
-async function passengerDetails(order) {
-  const passenger = await Passenger.findById(order.passengerId);
-  const user = passenger && await User.findById(passenger.userId);
-  return `Yo‘lovchi: ${plain(user?.fullName)}\nTelefon: ${phone(user?.phone)}`;
+  return `${routeName(route)}: ${label(route?.orderedStops?.[order.fromStop]?.name)} → ${label(route?.orderedStops?.[order.toStop]?.name)}\nO‘rin: ${order.seats}\nHolat: ${order.status}${fareText(order.quotedFare)}`;
 }
 
 async function history(user, role, profile, activeOnly = false) {
@@ -137,8 +182,8 @@ async function history(user, role, profile, activeOnly = false) {
     { status: { $in: ['accepted', 'in_progress'] } }
   ];
   const orders = await Order.find(filter).sort({ createdAt: -1 }).limit(10);
-  if (!orders.length) return deliver(botFor(role), user.telegramId, activeOnly ? 'Faol buyurtmalar yo‘q.' : 'Buyurtmalar yo‘q.', menu(role));
-  await deliver(botFor(role), user.telegramId, activeOnly ? 'So‘nggi 10 ta faol buyurtma:' : 'So‘nggi 10 ta buyurtma:', menu(role));
+  if (!orders.length) return deliver(botFor(role), user.telegramId, activeOnly ? 'Faol buyurtmalar yo‘q.' : 'Buyurtmalar yo‘q.', menu(role, profile));
+  await deliver(botFor(role), user.telegramId, activeOnly ? 'So‘nggi 10 ta faol buyurtma:' : 'So‘nggi 10 ta buyurtma:', menu(role, profile));
   for (const order of orders) {
     const rows = [];
     if (role === 'driver' && order.status === 'pending' && order.offerExpiresAt > new Date()) rows.push([button('Qabul qilish', `o:accept:${order._id}`), button('Rad etish', `o:reject:${order._id}`)]);
@@ -146,15 +191,14 @@ async function history(user, role, profile, activeOnly = false) {
     if (role === 'passenger' && order.status === 'pending' && !order.driverId) rows.push([button('Haydovchi tanlash', `o:choose:${order._id}`)]);
     if (['pending', 'accepted'].includes(order.status)) rows.push([button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]);
     if (order.status === 'accepted') rows.push([button('Aloqa ma’lumotlari', `o:contact:${order._id}`)]);
-    const details = role === 'driver' && order.status === 'pending' && order.offerExpiresAt > new Date() ? `\n${await passengerDetails(order)}` : '';
-    await deliver(botFor(role), user.telegramId, `${await orderSummary(order)}${details}`, rows.length ? inline(rows) : {});
+    await deliver(botFor(role), user.telegramId, await orderSummary(order), rows.length ? inline(rows) : {});
   }
 }
 
-async function startRouteConfiguration(user, profile) {
-  const updated = await setState(user, { step: 'route' });
+async function startRouteConfiguration(user, profile, idleOnly = false) {
+  const updated = await setState(user, { step: 'originRegion', nationwide: true }, undefined, idleOnly);
   if (!updated) {
-    await deliver('taxi', user.telegramId, 'Avvalgi so‘rov natijasi noma’lum. Yordam xizmatiga murojaat qiling.', menu('driver'));
+    await deliver('taxi', user.telegramId, 'Avvalgi so‘rov natijasi noma’lum. Yordam xizmatiga murojaat qiling.', menu('driver', profile));
     return false;
   }
   await deliver('taxi', user.telegramId, 'Yo‘nalish va sig‘imni tanlash yakunida faoliyat boshlanadi. Qabul qilingan yoki davom etayotgan buyurtmalar bo‘lsa, sozlash saqlanmaydi.');
@@ -165,7 +209,7 @@ async function startRouteConfiguration(user, profile) {
 async function showDriverRoute(user, profile) {
   const route = profile.activeRoute && await Route.findById(profile.activeRoute);
   const routeText = route
-    ? `${label(route.name)}: ${label(route.orderedStops?.[profile.fromStopIndex]?.name)} → ${label(route.orderedStops?.[profile.toStopIndex]?.name)}${route.isActive ? '' : '\nYo‘nalish hozir mavjud emas.'}`
+    ? `${routeName(route)}: ${label(route.orderedStops?.[profile.fromStopIndex]?.name)} → ${label(route.orderedStops?.[profile.toStopIndex]?.name)}${fareText(profile.fare)}${route.isActive ? '' : '\nYo‘nalish hozir mavjud emas.'}`
     : 'Yo‘nalish sozlanmagan yoki mavjud emas.';
   await deliver('taxi', user.telegramId, `Yo‘nalishim: ${routeText}\nFaoliyat: ${profile.isActive ? 'faol' : 'to‘xtatilgan'}`, inline([[button('Yo‘nalishni o‘zgartirish', 'm:route')]]));
 }
@@ -180,7 +224,7 @@ async function offerNotification(order) {
   const driver = await Driver.findById(order.driverId);
   const owner = driver && await User.findById(driver.userId);
   if (!owner) return;
-  const text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${await orderSummary(order)}\n${await passengerDetails(order)}`;
+  const text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${await orderSummary(current)}`;
   await deliver('taxi', owner.telegramId, text, inline([[button('Qabul qilish', `o:accept:${order._id}`), button('Rad etish', `o:reject:${order._id}`)]]));
 }
 
@@ -214,7 +258,8 @@ export async function notifyOfferExpired(order) {
 // seat updates. Never reset capacity while an accepted/in-progress order exists.
 const claimFilter = (user, state) => ({ _id: user._id, 'botState.step': 'creating',
   'botState.nonce': state.nonce, 'botState.routeId': state.routeId,
-  'botState.fromStop': state.fromStop, 'botState.toStop': state.toStop, 'botState.seats': state.seats });
+  'botState.fromStop': state.fromStop, 'botState.toStop': state.toStop, 'botState.seats': state.seats,
+  ...(state.fare != null ? { 'botState.fare': state.fare } : {}) });
 const transactionOptions = { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } };
 
 async function configureDriver(user, driverId, state) {
@@ -224,7 +269,8 @@ async function configureDriver(user, driverId, state) {
       const route = await Route.findOne({ _id: state.routeId, isActive: true }).session(session);
       if (!route || !Number.isInteger(state.fromStop) || !Number.isInteger(state.toStop) || state.fromStop === state.toStop || state.fromStop < 0 || state.toStop < 0 || state.fromStop >= route.orderedStops.length || state.toStop >= route.orderedStops.length || !Number.isInteger(state.seats) || state.seats < 1 || state.seats > 12) throw Object.assign(new Error('Invalid route'), { status: 409 });
       if (await Order.exists({ driverId, status: { $in: ['accepted', 'in_progress'] } }).session(session)) throw Object.assign(new Error('Active orders exist'), { status: 409 });
-      const result = await Driver.updateOne({ _id: driverId }, { $set: { activeRoute: route._id, fromStopIndex: state.fromStop, toStopIndex: state.toStop, direction: state.fromStop < state.toStop ? 'forward' : 'reverse', totalSeats: state.seats, availableSeats: state.seats, pickupAlongRoute: true, isActive: true }, $inc: { __v: 1 } }, { session, runValidators: true });
+      if (state.fare != null && (!Number.isSafeInteger(state.fare) || state.fare < 0 || state.fare > 1000000000)) throw Object.assign(new Error('Invalid fare'), { status: 409 });
+      const result = await Driver.updateOne({ _id: driverId }, { $set: { activeRoute: route._id, fromStopIndex: state.fromStop, toStopIndex: state.toStop, direction: state.fromStop < state.toStop ? 'forward' : 'reverse', totalSeats: state.seats, availableSeats: state.seats, pickupAlongRoute: true, isActive: true, ...(state.fare != null ? { fare: state.fare } : {}) }, $inc: { __v: 1 } }, { session, runValidators: true });
       if (result.matchedCount !== 1) throw Object.assign(new Error('Driver not found'), { status: 404 });
       const claim = await User.findOneAndUpdate(claimFilter(user, state), { $unset: { botState: 1 } }, { new: true, session });
       if (!claim) throw Object.assign(new Error('Configuration claim changed'), { status: 409 });
@@ -239,7 +285,7 @@ async function recoverDriverClaim(user, profile) {
   const state = user.botState;
   if (!state?.nonce || !state.routeId || !Number.isInteger(state.fromStop) || !Number.isInteger(state.toStop) ||
       !Number.isInteger(state.seats) || state.seats < 1 || state.seats > 12) {
-    await deliver('taxi', user.telegramId, 'Avvalgi sozlash noma’lum. Yordam xizmatiga murojaat qiling.', menu('driver'));
+    await deliver('taxi', user.telegramId, 'Avvalgi sozlash noma’lum. Yordam xizmatiga murojaat qiling.', menu('driver', profile));
     return;
   }
   let updated; let matches;
@@ -252,75 +298,37 @@ async function recoverDriverClaim(user, profile) {
         if (!driver) throw new Error('Driver not found');
         matches = String(driver.activeRoute) === String(state.routeId) && driver.fromStopIndex === state.fromStop &&
           driver.toStopIndex === state.toStop && driver.direction === (state.fromStop < state.toStop ? 'forward' : 'reverse') &&
-          driver.totalSeats === state.seats && driver.pickupAlongRoute && driver.isActive;
+          driver.totalSeats === state.seats && driver.pickupAlongRoute && driver.isActive && (state.fare == null || driver.fare === state.fare);
         const fence = await Driver.updateOne({ _id: profile._id }, { $inc: { __v: 1 } }, { session });
         if (fence.matchedCount !== 1) throw new Error('Driver changed');
         const update = matches ? { $unset: { botState: 1 } } : { $set: { botState: {
-          step: 'seats', routeId: state.routeId, fromStop: state.fromStop, toStop: state.toStop,
+          ...stateData(state), step: state.fare != null ? 'review' : 'seats', routeId: state.routeId, fromStop: state.fromStop, toStop: state.toStop,
           nonce: nonce(), updatedAt: new Date()
         } } };
         updated = await User.findOneAndUpdate(claimFilter(user, state), update, { new: true, runValidators: true, session });
         if (!updated) throw Object.assign(new Error('Configuration claim changed'), { status: 409 });
       }, transactionOptions);
     } finally { await session.endSession(); }
-    if (matches) await deliver('taxi', user.telegramId, 'Yo‘nalish sozlamalari saqlangan.', menu('driver'));
+    if (matches) await deliver('taxi', user.telegramId, 'Yo‘nalish sozlamalari saqlangan.', menu('driver', { isActive: true }));
     else {
       await deliver('taxi', user.telegramId, 'Sozlashni davom ettiring. Mavjud o‘rinlar o‘zgartirilmadi.');
       await renderState(updated, 'driver', profile);
     }
   } catch (error) {
     console.error('[BOT_RECOVERY_ERROR]', { error: error.name });
-    await deliver('taxi', user.telegramId, 'Sozlash natijasi noma’lum. Qayta urinib ko‘ring yoki yordam xizmatiga murojaat qiling.', menu('driver'));
+    await deliver('taxi', user.telegramId, 'Sozlash natijasi noma’lum. Qayta urinib ko‘ring yoki yordam xizmatiga murojaat qiling.', menu('driver', profile));
   }
 }
 
-// assignDriver has no session/claim parameter. Perform the equivalent guarded
-// transition here, so the claim, offer, and outbox commit in one transaction.
 async function assignClaim(user, state, passengerId) {
-  const session = await mongoose.startSession();
-  let result;
-  try {
-    await session.withTransaction(async () => {
-      result = null;
-      const claim = await User.updateOne({ ...claimFilter(user, state), 'botState.operation': 'assign',
-        'botState.orderId': state.orderId, 'botState.selectedDriverId': state.selectedDriverId },
-      { $inc: { __v: 1 } }, { session });
-      if (claim.matchedCount !== 1) throw Object.assign(new Error('Assignment claim changed'), { status: 409 });
-      const order = await Order.findOne({ _id: state.orderId, passengerId, routeId: state.routeId,
-        fromStop: state.fromStop, toStop: state.toStop, seats: state.seats, status: 'pending',
-        driverId: null, excludedDriverIds: { $ne: state.selectedDriverId } }).session(session);
-      if (!order) throw Object.assign(new Error('Order changed'), { status: 409 });
-      const route = await Route.findById(state.routeId).session(session);
-      if (!route?.isActive || !Array.isArray(route.orderedStops) || !Number.isInteger(state.fromStop) ||
-          !Number.isInteger(state.toStop) || state.fromStop < 0 || state.toStop < 0 ||
-          state.fromStop >= route.orderedStops.length || state.toStop >= route.orderedStops.length ||
-          state.fromStop === state.toStop || !Number.isInteger(state.seats) || state.seats < 1 || state.seats > 12) {
-        throw Object.assign(new Error('Invalid trip'), { status: 409 });
-      }
-      const forward = state.fromStop < state.toStop; const last = route.orderedStops.length - 1;
-      const driver = await Driver.findOne({ _id: state.selectedDriverId, isActive: true, activeRoute: route._id,
-        direction: forward ? 'forward' : 'reverse', pickupAlongRoute: true,
-        availableSeats: { $gte: state.seats, $lte: 12, $mod: [1, 0] },
-        fromStopIndex: forward ? { $gte: 0, $lte: state.fromStop, $mod: [1, 0] } : { $gte: state.fromStop, $lte: last, $mod: [1, 0] },
-        toStopIndex: forward ? { $gte: state.toStop, $lte: last, $mod: [1, 0] } : { $gte: 0, $lte: state.toStop, $mod: [1, 0] }
-      }).session(session);
-      if (!driver) throw Object.assign(new Error('Driver unavailable'), { status: 409 });
-      result = await Order.findOneAndUpdate({ _id: state.orderId, passengerId, routeId: state.routeId,
-        fromStop: state.fromStop, toStop: state.toStop, seats: state.seats, status: 'pending', driverId: null,
-        excludedDriverIds: { $ne: state.selectedDriverId } },
-      { $set: { driverId: state.selectedDriverId, offerExpiresAt: new Date(Date.now() + 120000) } }, { new: true, session });
-      if (!result) throw Object.assign(new Error('Order changed'), { status: 409 });
-      if (result.botManaged) await NotificationOutbox.create([{ _id: `${state.orderId}:offer:${state.selectedDriverId}:${result.offerExpiresAt.getTime()}`,
-        orderId: state.orderId, driverId: state.selectedDriverId, offerExpiresAt: result.offerExpiresAt,
-        type: 'offer', recipient: 'driver', status: 'pending' }], { session });
-    }, transactionOptions);
-    return result;
-  } finally { await session.endSession(); }
+  return booking.assignDriver({ orderId: state.orderId, passengerId, driverId: state.selectedDriverId,
+    quotedFare: state.quotedFare, claim: { userId: user._id, nonce: state.nonce, routeId: state.routeId,
+      fromStop: state.fromStop, toStop: state.toStop, seats: state.seats } });
 }
 
 function creationRequest(state, passengerId, userId) {
   return { orderId: state.orderId, passengerId, routeId: state.routeId, fromStop: state.fromStop,
-    toStop: state.toStop, seats: state.seats, driverId: state.selectedDriverId, botManaged: true,
+    toStop: state.toStop, seats: state.seats, driverId: state.selectedDriverId, quotedFare: state.quotedFare, botManaged: true,
     claim: { userId, nonce: state.nonce } };
 }
 
@@ -336,7 +344,8 @@ async function restoreFailedCreation(user, state, profile) {
       restored = await User.findOneAndUpdate({ _id: user._id, 'botState.step': 'creating',
         'botState.nonce': state.nonce, 'botState.orderId': state.orderId, 'botState.operation': 'create',
         'botState.routeId': state.routeId, 'botState.fromStop': state.fromStop, 'botState.toStop': state.toStop,
-        'botState.seats': state.seats, 'botState.selectedDriverId': state.selectedDriverId },
+        'botState.seats': state.seats, 'botState.selectedDriverId': state.selectedDriverId,
+        'botState.quotedFare': state.quotedFare ?? null },
       { $set: { botState: { step: 'drivers', routeId: state.routeId, fromStop: state.fromStop,
         toStop: state.toStop, seats: state.seats, nonce: nonce(), updatedAt: new Date() } } },
       { new: true, runValidators: true, session });
@@ -348,13 +357,41 @@ async function restoreFailedCreation(user, state, profile) {
   return true;
 }
 
+// Fence the same claim that assignment writes before returning to selection.
+async function restoreFailedAssignment(user, state, profile) {
+  const session = await mongoose.startSession();
+  let restored;
+  try {
+    await session.withTransaction(async () => {
+      restored = null;
+      const order = await Order.findOne({ _id: state.orderId, passengerId: profile._id, routeId: state.routeId,
+        fromStop: state.fromStop, toStop: state.toStop, seats: state.seats, status: 'pending', driverId: null,
+        excludedDriverIds: { $ne: state.selectedDriverId } }).session(session);
+      if (!order) return;
+      restored = await User.findOneAndUpdate({ _id: user._id, 'botState.step': 'creating',
+        'botState.nonce': state.nonce, 'botState.operation': 'assign', 'botState.orderId': state.orderId,
+        'botState.selectedDriverId': state.selectedDriverId, 'botState.routeId': state.routeId,
+        'botState.fromStop': state.fromStop, 'botState.toStop': state.toStop, 'botState.seats': state.seats,
+        'botState.quotedFare': state.quotedFare ?? null,
+        ...(state.fareQuoteVersion != null ? { 'botState.fareQuoteVersion': state.fareQuoteVersion } : {}) },
+      { $set: { botState: { step: 'drivers', orderId: state.orderId, routeId: state.routeId,
+        fromStop: state.fromStop, toStop: state.toStop, seats: state.seats, nonce: nonce(), updatedAt: new Date() } } },
+      { new: true, runValidators: true, session });
+    }, transactionOptions);
+  } finally { await session.endSession(); }
+  if (!restored) return false;
+  await deliver('client', user.telegramId, 'Haydovchi yoki narx o‘zgardi. Qayta tanlang.');
+  await renderState(restored, 'passenger', profile);
+  return true;
+}
+
 async function completePassengerClaim(user, state, order) {
   const updated = await setState(user, { ...state, step: 'offered' }, state);
   if (!updated) return;
   if (order.status === 'pending' && String(order.driverId) === String(state.selectedDriverId) && order.offerExpiresAt > new Date()) {
     try { await offerNotification(order); }
     catch (error) { console.error('[BOT_OFFER_ERROR]', { error: error.name }); }
-    await deliver('client', user.telegramId, 'Buyurtma haydovchiga yuborildi.', inline([[button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]));
+    await deliver('client', user.telegramId, `Buyurtma haydovchiga yuborildi.${fareText(order.quotedFare)}`, inline([[button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]));
   } else {
     await deliver('client', user.telegramId, 'Buyurtma holatini Buyurtmalarim orqali ko‘ring.', menu('passenger'));
   }
@@ -395,11 +432,19 @@ async function recoverPassengerClaim(user, profile) {
           !(order.excludedDriverIds || []).some((id) => String(id) === String(state.selectedDriverId))) {
         throw Object.assign(new Error('Assignment outcome unknown'), { status: 409 });
       }
+      if (order.driverId && String(order.driverId) === String(state.selectedDriverId) &&
+          (order.quotedFare ?? undefined) !== (state.quotedFare ?? undefined)) {
+        throw Object.assign(new Error('Assignment fare conflicts with claim'), { status: 409 });
+      }
     }
     await completePassengerClaim(user, state, order);
   } catch (error) {
     if (state.operation === 'create' && error.status && error.status < 500) {
       try { if (await restoreFailedCreation(user, state, profile)) return; }
+      catch (restoreError) { console.error('[BOT_RECOVERY_ERROR]', { error: restoreError.name }); }
+    }
+    if (state.operation === 'assign' && (state.fareQuoteVersion === 1 || state.quotedFare != null) && error.status && error.status < 500) {
+      try { if (await restoreFailedAssignment(user, state, profile)) return; }
       catch (restoreError) { console.error('[BOT_RECOVERY_ERROR]', { error: restoreError.name }); }
     }
     console.error('[BOT_RECOVERY_ERROR]', { error: error.name });
@@ -416,30 +461,93 @@ async function replayPassengerOffer(user, profile) {
     const order = await Order.findById(state.orderId).read('primary').readConcern('majority');
     if (!order || String(order.passengerId) !== String(profile._id) || String(order.routeId) !== String(state.routeId) ||
         order.fromStop !== state.fromStop || order.toStop !== state.toStop || order.seats !== state.seats ||
-        order.status !== 'pending' || String(order.driverId) !== String(state.selectedDriverId)) return;
+        order.status !== 'pending' || String(order.driverId) !== String(state.selectedDriverId) ||
+        (order.quotedFare ?? undefined) !== (state.quotedFare ?? undefined)) return;
     if (state.operation === 'create' && !booking.matchesCreationRequest(order, creationRequest(state, profile._id, user._id))) return;
     await offerNotification(order);
   } catch (error) { console.error('[BOT_OFFER_ERROR]', { error: error.name }); }
 }
 
-async function handleStateCallback(user, role, profile, parts, message) {
-  const [, token, action, value] = parts;
+// Persist confirmation before creating the shared route. Retrying resolution is
+// safe after a crash; only one CAS winner proceeds to the fenced transaction.
+async function resolveDriverRoute(user, profile) {
   const state = user.botState;
-  if (!state?.step || state.nonce !== token || ['creating', 'offered'].includes(state.step) || !state.updatedAt || Date.now() - new Date(state.updatedAt).getTime() > 30 * 60 * 1000) return false;
+  try {
+    const pair = await ensurePointRoute(state.originPlace, state.destPlace);
+    const updated = await setState(user, { ...stateData(state), step: 'creating', routeId: pair.route._id,
+      fromStop: pair.fromStopIndex, toStop: pair.toStopIndex }, state);
+    if (updated) await finishDriverConfiguration(updated, profile);
+  } catch (error) {
+    if (error.status && error.status < 500) {
+      const restored = await setState(user, { ...stateData(state), step: 'review' }, state);
+      if (restored) {
+        await deliver('taxi', user.telegramId, 'Yo‘nalishni saqlab bo‘lmadi. Boshqa manzil tanlang.');
+        await renderState(restored, 'driver', profile);
+      }
+    } else {
+      console.error('[BOT_ROUTE_ERROR]', { error: error.name });
+      await deliver('taxi', user.telegramId, 'Yo‘nalish natijasi noma’lum. /menu orqali qayta urinib ko‘ring.', menu('driver', profile));
+    }
+  }
+}
+
+async function finishDriverConfiguration(user, profile) {
+  try {
+    await configureDriver(user, profile._id, user.botState);
+    await deliver('taxi', user.telegramId, 'Yo‘nalish faollashtirildi.', menu('driver', { isActive: true }));
+  } catch (error) {
+    if (error.status && error.status < 500) {
+      await deliver('taxi', user.telegramId, 'Faol buyurtmalar yoki noto‘g‘ri yo‘nalish sababli sozlab bo‘lmadi.');
+      await recoverDriverClaim(user, profile);
+    } else {
+      console.error('[BOT_BOOKING_ERROR]', { error: error.name });
+      await deliver('taxi', user.telegramId, 'Natijani aniqlab bo‘lmadi. /menu orqali qayta urinib ko‘ring.', menu('driver', profile));
+    }
+  }
+}
+
+async function handleStateCallback(user, role, profile, parts, message) {
+  const [, token, action, value, fare, tag] = parts;
+  const state = user.botState;
+  if (!state?.step || state.nonce !== token || ['creating', 'resolving', 'offered'].includes(state.step) || !state.updatedAt || Date.now() - new Date(state.updatedAt).getTime() > 30 * 60 * 1000) return false;
   if (action === 'cancel') {
     if (!await clearState(user, state)) return false;
-    await deliver(botFor(role), user.telegramId, 'Tanlash bekor qilindi.', menu(role));
+    await deliver(botFor(role), user.telegramId, 'Tanlash bekor qilindi.', menu(role, profile));
     return true;
   }
-  let next = { step: state.step, routeId: state.routeId, fromStop: state.fromStop, toStop: state.toStop, seats: state.seats, orderId: state.orderId };
+  let next = { ...stateData(state), step: state.step };
   let page = 0;
   if (action === 'back' && !state.orderId) {
     if (state.step === 'seats' && role === 'passenger' && state.seats) next.seats = undefined;
     else {
-      const previous = { from: 'route', to: 'from', seats: 'to', drivers: 'seats' };
+      const previous = { route: 'choice', originRegion: 'choice', originPlace: 'originRegion', destRegion: 'originPlace', destPlace: 'destRegion', from: 'route', to: 'from', seats: state.nationwide ? 'destPlace' : 'to', fare: 'seats', review: 'fare', drivers: 'seats' };
       if (!previous[state.step]) return false;
       next.step = previous[state.step];
-      if (next.step === 'seats') next.seats = undefined;
+      next.noRoute = false;
+      if (next.step === 'seats' && role === 'passenger') next.seats = undefined;
+    }
+  } else if (action === 'settingsRoute' && state.step === 'settings' && role === 'driver') {
+    next = { step: 'originRegion', nationwide: true };
+  } else if (action === 'nation' && state.step === 'choice') {
+    next = { step: 'originRegion', nationwide: true };
+  } else if (action === 'legacy' && state.step === 'choice') {
+    next = { step: 'route' };
+  } else if (action === 'region' && ['originRegion', 'destRegion'].includes(state.step) && getRegion(value)) {
+    if (state.step === 'originRegion') next = { step: 'originPlace', nationwide: true, originRegion: value };
+    else next = { step: 'destPlace', nationwide: true, originRegion: state.originRegion, originPlace: state.originPlace, destRegion: value };
+  } else if (action === 'place' && ['originPlace', 'destPlace'].includes(state.step)) {
+    const place = getPlace(value);
+    const regionId = state.step === 'originPlace' ? state.originRegion : state.destRegion;
+    if (!place || place.regionId !== regionId) return false;
+    if (state.step === 'originPlace') next = { step: 'destRegion', nationwide: true, originRegion: state.originRegion, originPlace: value };
+    else {
+      if (!getPlace(state.originPlace) || value === state.originPlace) return false;
+      next.destPlace = value;
+      if (role === 'passenger') {
+        const pair = await findPointRoute(state.originPlace, value);
+        if (!pair) { next.noRoute = true; next.destPlace = undefined; }
+        else Object.assign(next, { step: 'seats', routeId: pair.route._id, fromStop: pair.fromStopIndex, toStop: pair.toStopIndex, seats: undefined, noRoute: false });
+      } else next = { ...next, step: 'seats', seats: undefined, noRoute: false };
     }
   } else if (action === 'route' && state.step === 'route' && isId(value)) {
     const route = await Route.findOne({ _id: value, isActive: true });
@@ -453,7 +561,11 @@ async function handleStateCallback(user, role, profile, parts, message) {
     next.step = action === 'from' ? 'to' : 'seats';
   } else if (action === 'seats' && state.step === 'seats' && /^(?:[1-9]|1[0-2])$/.test(value || '')) {
     next.seats = Number(value);
-    next.step = role === 'driver' ? 'creating' : 'seats';
+    next.step = role === 'driver' ? 'fare' : 'seats';
+    if (role === 'driver') { next.fare = undefined; next.fareAfterMessageId = message?.message_id; }
+  } else if (action === 'activate' && state.step === 'review' && role === 'driver' && Number.isSafeInteger(state.fare) && state.fare >= 0 && state.fare <= 1000000000 && Number.isInteger(state.seats) && state.seats >= 1 && state.seats <= 12) {
+    if (state.nationwide && (!getPlace(state.originPlace) || !getPlace(state.destPlace) || state.originPlace === state.destPlace)) return false;
+    next.step = state.nationwide ? 'resolving' : 'creating';
   } else if (action === 'confirm' && state.step === 'seats' && role === 'passenger' && Number.isInteger(state.seats) && state.seats >= 1 && state.seats <= 12) {
     next.step = 'drivers';
   } else if (action === 'refresh' && state.step === 'drivers' && role === 'passenger') {
@@ -461,7 +573,13 @@ async function handleStateCallback(user, role, profile, parts, message) {
   } else if (action === 'page' && state.step === 'drivers' && role === 'passenger' && /^\d{1,6}$/.test(value || '')) {
     page = Number(value);
   } else if (action === 'pick' && state.step === 'drivers' && role === 'passenger' && isId(value)) {
+    if (parts.length !== 4 && parts.length !== 6) return false;
+    if (parts.length === 6) {
+      if (!/^(?:0|[1-9]\d{0,9})$/.test(fare) || Number(fare) > 1000000000 || !validQuoteTag(user, token, value, fare, tag)) return false;
+      next.quotedFare = Number(fare);
+    }
     next.step = 'creating';
+    next.fareQuoteVersion = 1;
     next.operation = state.orderId ? 'assign' : 'create';
     next.orderId = state.orderId || new mongoose.Types.ObjectId();
     next.selectedDriverId = value;
@@ -469,6 +587,7 @@ async function handleStateCallback(user, role, profile, parts, message) {
 
   const updated = await setState(user, next, state);
   if (!updated) return false;
+  if (next.step === 'resolving') { await resolveDriverRoute(updated, profile); return true; }
   if (next.step !== 'creating') { await renderState(updated, role, profile, page); return true; }
   if (role === 'passenger' && Number.isInteger(message?.message_id)) {
     try { await editMessageReplyMarkup('client', message.chat.id, message.message_id); }
@@ -476,8 +595,7 @@ async function handleStateCallback(user, role, profile, parts, message) {
   }
   try {
     if (role === 'driver') {
-      await configureDriver(updated, profile._id, updated.botState);
-      await deliver('taxi', user.telegramId, 'Yo‘nalish faollashtirildi.', menu(role));
+      await finishDriverConfiguration(updated, profile);
     } else {
       const order = next.operation === 'assign'
         ? await assignClaim(updated, updated.botState, profile._id)
@@ -537,10 +655,10 @@ async function handleOrderCallback(user, role, profile, action, id) {
     } else if (action === 'reject' && role === 'driver') {
       const order = await booking.rejectSelectedOrder({ orderId: id, driverId: profile._id });
       await notifyParties(order, 'rejected');
-      await deliver('taxi', user.telegramId, 'Buyurtma rad etildi.', menu(role));
+      await deliver('taxi', user.telegramId, 'Buyurtma rad etildi.', menu(role, profile));
     } else if (action === 'complete' && role === 'driver') {
       await booking.completeBooking({ orderId: id, driverId: profile._id });
-      await deliver('taxi', user.telegramId, 'Safar yakunlandi.', menu(role));
+      await deliver('taxi', user.telegramId, 'Safar yakunlandi.', menu(role, profile));
     } else if (action === 'cancel') {
       const order = await booking.cancelBooking({ orderId: id, actorRole: role, actorId: profile._id });
       if (role === 'passenger' && user.botState?.step === 'creating' && String(user.botState.orderId) === id) {
@@ -575,10 +693,12 @@ export async function handleBookingUpdate(update, role) {
           if (await handleOrderCallback(user, role, profile, parts[1], parts[2])) response = 'Bajarildi';
         } else if (role === 'passenger' && user.botState?.step === 'creating') {
           await recoverPassengerClaim(user, profile);
+        } else if (role === 'driver' && user.botState?.step === 'resolving') {
+          await resolveDriverRoute(user, profile);
         } else if (role === 'driver' && user.botState?.step === 'creating') {
           await recoverDriverClaim(user, profile);
         } else {
-          const ok = parts[0] === 'b' ? await handleStateCallback(user, role, profile, parts, message) : parts[0] === 'o' ? await handleOrderCallback(user, role, profile, parts[1], parts[2]) : role === 'driver' && callback.data === 'm:route' ? await startRouteConfiguration(user, profile) : false;
+          const ok = parts[0] === 'b' ? await handleStateCallback(user, role, profile, parts, message) : parts[0] === 'o' ? await handleOrderCallback(user, role, profile, parts[1], parts[2]) : role === 'driver' && callback.data === 'm:route' && !user.botState?.step ? await startRouteConfiguration(user, profile, true) : false;
           if (ok) response = 'Bajarildi';
         }
       }
@@ -591,12 +711,12 @@ export async function handleBookingUpdate(update, role) {
     await handleRegistration(update, role);
     user = await User.findOne({ telegramId: String(from.id) });
     profile = await profileFor(user, role);
-    if (profile) await deliver(bot, user.telegramId, 'Bosh menyu.', menu(role));
+    if (profile) await deliver(bot, user.telegramId, 'Bosh menyu.', menu(role, profile));
     return;
   }
   const text = message.text || '';
-  if (role === 'driver' && user.botState?.step === 'creating' &&
-      (text === '/menu' || text === 'Yo‘nalishni sozlash' || text === 'Ishni boshlash' || /^\/start(?:@\w+)?(?:\s|$)/.test(text))) {
+  if (role === 'driver' && user.botState?.step === 'resolving') return resolveDriverRoute(user, profile);
+  if (role === 'driver' && user.botState?.step === 'creating') {
     return recoverDriverClaim(user, profile);
   }
   if (role === 'passenger' && user.botState?.step === 'creating' &&
@@ -611,36 +731,48 @@ export async function handleBookingUpdate(update, role) {
   }
   if (text === 'Yordam' || text === '/help') {
     const contact = process.env.BOT_SUPPORT_CONTACT;
-    return deliver(bot, user.telegramId, contact ? `Yordam: ${plain(contact).slice(0, 200)}` : 'Yordam aloqasi hali sozlanmagan. Iltimos, xizmat operatoriga murojaat qiling.', menu(role));
+    return deliver(bot, user.telegramId, contact ? `Yordam: ${plain(contact).slice(0, 200)}` : 'Yordam aloqasi hali sozlanmagan. Iltimos, xizmat operatoriga murojaat qiling.', menu(role, profile));
   }
+  if (role === 'driver' && ['⚙️ Profil sozlamalari', 'Profil sozlamalari'].includes(text)) {
+    const updated = await setState(user, { step: 'settings' });
+    if (updated) return renderState(updated, role, profile);
+    return deliver(bot, user.telegramId, 'Avvalgi so‘rov natijasi noma’lum. Qayta urinib ko‘ring.', menu(role, profile));
+  }
+  if (role === 'driver' && ['💰 Balans', 'Balans'].includes(text)) return deliver(bot, user.telegramId, 'Balans funksiyasi hali joriy qilinmagan.', menu(role, profile));
   if (text === 'Profilim') {
     const car = role === 'driver' ? `\nAvtomobil: ${label(profile.carModel)} ${label(profile.carNumber)}\nFaol: ${profile.isActive ? 'ha' : 'yo‘q'}\nBo‘sh o‘rin: ${profile.availableSeats}/${profile.totalSeats}` : '';
-    return deliver(bot, user.telegramId, `Ism: ${plain(user.fullName)}\nTelefon: ${phone(user.phone)}${car}`, menu(role));
+    return deliver(bot, user.telegramId, `Ism: ${plain(user.fullName)}\nTelefon: ${phone(user.phone)}${car}`, menu(role, profile));
   }
   if (text === 'Buyurtmalarim' || (role === 'driver' && text === 'Buyurtmalar tarixi')) return history(user, role, profile);
   if (role === 'driver' && text === 'Faol buyurtmalar') return history(user, role, profile, true);
   if (role === 'driver' && text === 'Yo‘nalishim') return showDriverRoute(user, profile);
   if (role === 'driver' && text === 'Avtomobilim') return showDriverCar(user, profile);
-  if (role === 'driver' && (text === 'Faollikni to‘xtatish' || text === 'Ishni to‘xtatish')) {
+  if (role === 'driver' && ['Faollikni to‘xtatish', 'Ishni to‘xtatish', 'Ishni tugatish', '🔴 Ishni tugatish'].includes(text)) {
+    if (user.botState?.step && !await clearState(user, user.botState)) return deliver(bot, user.telegramId, 'Sozlash holati o‘zgardi. Qayta urinib ko‘ring.', menu(role, profile));
     await Driver.updateOne({ _id: profile._id }, { $set: { isActive: false } });
-    return deliver(bot, user.telegramId, 'Faollik to‘xtatildi. Mavjud buyurtmalar saqlanadi.', menu(role));
+    await deliver(bot, user.telegramId, 'Faollik to‘xtatildi. Mavjud buyurtmalar saqlanadi.', menu(role, { isActive: false }));
+    return history(user, role, profile, true);
   }
-  if (role === 'driver' && (text === 'Faollashtirish' || text === 'Ishni boshlash')) {
-    const route = profile.activeRoute && await Route.findOne({ _id: profile.activeRoute, isActive: true });
-    const from = profile.fromStopIndex; const to = profile.toStopIndex;
-    if (!route || !Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= route.orderedStops.length || to >= route.orderedStops.length || from === to || profile.direction !== (from < to ? 'forward' : 'reverse') || !profile.pickupAlongRoute || !Number.isInteger(profile.availableSeats) || profile.availableSeats < 0 || profile.availableSeats > 12) {
-      return deliver(bot, user.telegramId, 'Avval Yo‘nalishim orqali yo‘nalishni sozlang.', menu(role));
-    }
-    const result = await Driver.updateOne({ _id: profile._id, activeRoute: profile.activeRoute, fromStopIndex: from, toStopIndex: to, direction: profile.direction, pickupAlongRoute: true }, { $set: { isActive: true } });
-    return deliver(bot, user.telegramId, result.matchedCount ? 'Faollashtirildi.' : 'Yo‘nalish o‘zgargan. Qayta urinib ko‘ring.', menu(role));
-  }
+  if (role === 'driver' && ['Faollashtirish', 'Ishni boshlash', '🟢 Ishni boshlash'].includes(text)) return startRouteConfiguration(user, profile);
   if (role === 'driver' && text === 'Yo‘nalishni sozlash') return startRouteConfiguration(user, profile);
   if (role === 'passenger' && (text === 'Buyurtma berish' || text === 'Taksi chaqirish')) {
-    const updated = await setState(user, { step: 'route' });
+    const updated = await setState(user, { step: 'choice' });
     if (!updated) return deliver(bot, user.telegramId, 'Avvalgi so‘rov natijasi noma’lum. Yordam xizmatiga murojaat qiling.', menu(role));
     return renderState(updated, role, profile);
   }
-  if (/^\/start(?:@\w+)?(?:\s|$)/.test(text) || text === '/menu') return deliver(bot, user.telegramId, 'Bosh menyu.', menu(role));
+  if (/^\/start(?:@\w+)?(?:\s|$)/.test(text) || text === '/menu') return deliver(bot, user.telegramId, 'Bosh menyu.', menu(role, profile));
+  if (role === 'driver' && user.botState?.step === 'fare') {
+    const state = user.botState;
+    if (!state.updatedAt || Date.now() - new Date(state.updatedAt).getTime() > 30 * 60 * 1000) return deliver(bot, user.telegramId, 'Tanlash eskirdi. Qaytadan boshlang.', menu(role, profile));
+    const id = message.message_id;
+    if (!Number.isSafeInteger(id) || id <= (state.fareAfterMessageId || 0)) return;
+    if (!/^\d{1,10}$/.test(text.trim()) || Number(text.trim()) > 1000000000) return deliver(bot, user.telegramId, 'Narxni 0 dan 1 000 000 000 gacha butun son bilan kiriting.');
+    const updated = await User.findOneAndUpdate({ _id: user._id, 'botState.step': 'fare', 'botState.nonce': state.nonce,
+      $or: [{ lastFareMessageId: { $exists: false } }, { lastFareMessageId: { $lt: id } }] },
+    { $set: { lastFareMessageId: id, botState: { ...stateData(state), step: 'review', fare: Number(text.trim()), nonce: nonce(), updatedAt: new Date() } } }, { new: true, runValidators: true });
+    if (updated) await renderState(updated, role, profile);
+    return;
+  }
   if (user.botState?.step && user.botState.step !== 'offered') return renderState(user, role, profile);
-  await deliver(bot, user.telegramId, 'Bosh menyudan tanlang.', menu(role));
+  await deliver(bot, user.telegramId, 'Bosh menyudan tanlang.', menu(role, profile));
 }

@@ -66,7 +66,7 @@ export async function startRoute(req, res, next) {
       const direction = fromStopIndex < toStopIndex ? 'forward' : 'reverse';
       const fields = { activeRoute: route._id, direction, fromStopIndex, toStopIndex, pickupAlongRoute, isActive: true };
       if (seats !== undefined) Object.assign(fields, { totalSeats: seats, availableSeats: seats });
-      const updated = await Driver.updateOne({ _id: driver._id }, { $set: fields, $inc: { __v: 1 } }, { session, runValidators: true });
+      const updated = await Driver.updateOne({ _id: driver._id }, { $set: fields, $unset: { fare: 1 }, $inc: { __v: 1 } }, { session, runValidators: true });
       if (updated.matchedCount !== 1) throw Object.assign(new Error('Haydovchi topilmadi'), { status: 404 });
       return { route, fromStopIndex, toStopIndex, direction };
     });

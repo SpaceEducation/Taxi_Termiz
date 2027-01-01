@@ -21,6 +21,17 @@ function seatsValue(seats) {
   if (!Number.isInteger(seats) || seats < 1 || seats > 12) fail(400, 'Invalid seats');
 }
 
+function validateQuotedFare(quotedFare) {
+  if (quotedFare !== undefined && (!Number.isSafeInteger(quotedFare) || quotedFare < 0 || quotedFare > 1000000000)) fail(400, 'Invalid quoted fare');
+}
+
+// A read alone does not conflict with a concurrent fare change under snapshot
+// isolation. This conditional write fences all driver changes until commit.
+async function fenceDriverFare(filter, quotedFare, session, enforceFare = true) {
+  const result = await Driver.updateOne({ ...filter, ...(enforceFare ? { fare: quotedFare ?? null } : {}) }, { $inc: { __v: 1 } }, { session });
+  if (result.matchedCount !== 1) fail(409, 'Driver or quoted fare changed');
+}
+
 function validateTrip(route, fromStop, toStop, seats) {
   seatsValue(seats);
   if (!route || !route.isActive) fail(404, 'Active route not found');
@@ -69,28 +80,30 @@ export async function listMatchingDrivers({ routeId, fromStop, toStop, seats, ex
   return Driver.find({ ...driverFilter({ route, fromStop, toStop, seats }), _id: { $nin: excludedDriverIds } });
 }
 
-// creationDriverId records the original request, unlike the mutable driverId.
-// It is stored as extra BSON because the shared Order schema is managed separately.
-export function matchesCreationRequest(order, { passengerId, routeId, fromStop, toStop, seats, driverId, botManaged = false }) {
+// Creation identity remains unchanged even when a later offer replaces its fare.
+export function matchesCreationRequest(order, { passengerId, routeId, fromStop, toStop, seats, driverId, quotedFare, botManaged = false }) {
   const originalDriver = typeof order?.get === 'function' ? order.get('creationDriverId') : order?.creationDriverId;
   return !!order && originalDriver !== undefined && String(order.passengerId) === String(passengerId) &&
     String(order.routeId) === String(routeId) && order.fromStop === fromStop && order.toStop === toStop &&
     order.seats === seats && order.botManaged === botManaged &&
+    (order.creationQuotedFare ?? undefined) === quotedFare &&
     (driverId === undefined ? originalDriver === null : originalDriver != null && String(originalDriver) === String(driverId));
 }
 
 // driverId is an optional extension for atomic creation by the existing HTTP API.
-export async function createPendingOrder({ orderId, passengerId, routeId, fromStop, toStop, seats, driverId, botManaged = false, claim }) {
+export async function createPendingOrder({ orderId, passengerId, routeId, fromStop, toStop, seats, driverId, quotedFare, botManaged = false, claim }) {
   id(passengerId, 'passengerId');
   id(routeId, 'routeId');
   if (orderId !== undefined) id(orderId, 'orderId');
   if (driverId !== undefined) id(driverId, 'driverId');
+  validateQuotedFare(quotedFare);
+  if (quotedFare !== undefined && driverId === undefined) fail(400, 'Quoted fare requires a driver');
   if (typeof botManaged !== 'boolean') fail(400, 'Invalid botManaged');
   if (claim !== undefined) {
     if (!claim || !botManaged || orderId === undefined || driverId === undefined || typeof claim.nonce !== 'string' || !claim.nonce) fail(400, 'Invalid creation claim');
     id(claim.userId, 'claim userId');
   }
-  const request = { passengerId, routeId, fromStop, toStop, seats, driverId, botManaged };
+  const request = { passengerId, routeId, fromStop, toStop, seats, driverId, quotedFare, botManaged };
   const existingResult = (order) => {
     if (!matchesCreationRequest(order, request)) fail(409, 'Order ID conflicts with another request');
     return order;
@@ -106,7 +119,7 @@ export async function createPendingOrder({ orderId, passengerId, routeId, fromSt
       const guarded = await User.updateOne({ _id: claim.userId, role: 'passenger', 'botState.step': 'creating',
         'botState.nonce': claim.nonce, 'botState.orderId': orderId, 'botState.operation': 'create',
         'botState.routeId': routeId, 'botState.fromStop': fromStop, 'botState.toStop': toStop,
-        'botState.seats': seats, 'botState.selectedDriverId': driverId },
+        'botState.seats': seats, 'botState.selectedDriverId': driverId, 'botState.quotedFare': quotedFare ?? null },
       { $inc: { __v: 1 } }, { session });
       if (guarded.matchedCount !== 1) fail(409, 'Creation claim changed');
     }
@@ -114,13 +127,20 @@ export async function createPendingOrder({ orderId, passengerId, routeId, fromSt
     if (!await Passenger.exists({ _id: passengerId }).session(session)) fail(404, 'Passenger not found');
     const fields = { passengerId, routeId, fromStop, toStop, seats, status: 'pending', botManaged };
     if (driverId !== undefined) {
-      const driver = await Driver.findOne({ ...driverFilter({ route, fromStop, toStop, seats }), _id: driverId }).session(session);
+      const filter = { ...driverFilter({ route, fromStop, toStop, seats }), _id: driverId };
+      const enforceFare = botManaged || quotedFare !== undefined;
+      const driver = await Driver.findOne({ ...filter, ...(enforceFare ? { fare: quotedFare ?? null } : {}) }).session(session);
       if (!driver) fail(409, 'Driver is not available for this trip');
+      // Check the returned value too, including when a test double or unusual
+      // stored data does not implement the predicate faithfully.
+      if (enforceFare && (driver.fare ?? undefined) !== quotedFare) fail(409, 'Driver or quoted fare changed');
+      await fenceDriverFare(filter, quotedFare, session, enforceFare);
       fields.driverId = driverId;
+      if (quotedFare !== undefined) fields.quotedFare = quotedFare;
       if (botManaged) fields.offerExpiresAt = new Date(Date.now() + OFFER_MS);
     }
     // Include the request identity in the same transaction and document insert.
-    const document = orderId === undefined ? fields : new Order({ ...fields, _id: orderId, creationDriverId: driverId ?? null }, null, { strict: false });
+    const document = orderId === undefined ? fields : new Order({ ...fields, _id: orderId, creationDriverId: driverId ?? null, creationQuotedFare: quotedFare });
     const [order] = await Order.create([document], { session });
     if (botManaged && driverId !== undefined) await NotificationOutbox.create([{
       _id: `${order._id}:offer:${driverId}:${order.offerExpiresAt.getTime()}`,
@@ -138,20 +158,41 @@ export async function createPendingOrder({ orderId, passengerId, routeId, fromSt
   }
 }
 
-export async function assignDriver({ orderId, passengerId, driverId }) {
+export async function assignDriver({ orderId, passengerId, driverId, quotedFare, claim }) {
   id(orderId, 'orderId'); id(passengerId, 'passengerId'); id(driverId, 'driverId');
+  validateQuotedFare(quotedFare);
+  if (claim !== undefined) {
+    if (!claim || typeof claim.nonce !== 'string' || !claim.nonce) fail(400, 'Invalid assignment claim');
+    id(claim.userId, 'claim userId');
+  }
   return transaction(async (session) => {
+    if (claim) {
+      const guarded = await User.updateOne({ _id: claim.userId, role: 'passenger', 'botState.step': 'creating',
+        'botState.nonce': claim.nonce, 'botState.operation': 'assign', 'botState.orderId': orderId,
+        'botState.selectedDriverId': driverId, 'botState.routeId': claim.routeId, 'botState.fromStop': claim.fromStop,
+        'botState.toStop': claim.toStop, 'botState.seats': claim.seats, 'botState.quotedFare': quotedFare ?? null },
+      { $inc: { __v: 1 } }, { session });
+      if (guarded.matchedCount !== 1) fail(409, 'Assignment claim changed');
+    }
     const order = await Order.findOne({ _id: orderId, passengerId }).session(session);
     if (!order) fail(404, 'Order not found');
+    if (claim && (String(order.routeId) !== String(claim.routeId) || order.fromStop !== claim.fromStop || order.toStop !== claim.toStop || order.seats !== claim.seats)) fail(409, 'Order changed');
     if (order.status !== 'pending' || order.driverId || (order.excludedDriverIds || []).some((v) => String(v) === String(driverId))) {
       fail(409, 'Order cannot be offered to this driver');
     }
     const route = await routeForTrip(order.routeId, order.fromStop, order.toStop, order.seats, session);
-    const driver = await Driver.findOne({ ...driverFilter({ route, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats }), _id: driverId }).session(session);
+    const filter = { ...driverFilter({ route, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats }), _id: driverId };
+    const enforceFare = order.botManaged === true || quotedFare !== undefined;
+    const driver = await Driver.findOne({ ...filter, ...(enforceFare ? { fare: quotedFare ?? null } : {}) }).session(session);
     if (!driver) fail(409, 'Driver is not available for this trip');
+    if (enforceFare && (driver.fare ?? undefined) !== quotedFare) fail(409, 'Driver or quoted fare changed');
+    await fenceDriverFare(filter, quotedFare, session, enforceFare);
     const updated = await Order.findOneAndUpdate({
-      _id: orderId, passengerId, status: 'pending', driverId: null, excludedDriverIds: { $ne: driverId }
-    }, { $set: { driverId, offerExpiresAt: new Date(Date.now() + OFFER_MS) } }, { new: true, session });
+      _id: orderId, passengerId, routeId: order.routeId, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats,
+      status: 'pending', driverId: null, excludedDriverIds: { $ne: driverId },
+      botManaged: order.botManaged === true ? true : { $ne: true }
+    }, { $set: { driverId, offerExpiresAt: new Date(Date.now() + OFFER_MS), ...(quotedFare !== undefined ? { quotedFare } : {}) },
+      ...(quotedFare === undefined ? { $unset: { quotedFare: 1 } } : {}) }, { new: true, session });
     if (!updated) fail(409, 'Order changed');
     if (updated.botManaged) await NotificationOutbox.create([{ _id: `${orderId}:offer:${driverId}:${updated.offerExpiresAt.getTime()}`,
       orderId, driverId, offerExpiresAt: updated.offerExpiresAt, type: 'offer', recipient: 'driver', status: 'pending' }], { session });
@@ -169,7 +210,7 @@ export async function acceptSelectedOrder({ orderId, driverId, allowLegacy = fal
         { driverId, offerExpiresAt: { $gt: new Date() } },
         ...(allowLegacy ? [
           { botManaged: { $ne: true }, driverId, offerExpiresAt: null },
-          { botManaged: { $ne: true }, driverId: null, offerExpiresAt: null, excludedDriverIds: { $ne: driverId } }
+          { botManaged: { $ne: true }, driverId: null, offerExpiresAt: null, quotedFare: null, excludedDriverIds: { $ne: driverId } }
         ] : [])
       ]
     };
@@ -179,12 +220,14 @@ export async function acceptSelectedOrder({ orderId, driverId, allowLegacy = fal
     const accepted = await Order.findOneAndUpdate({
       ...eligible,
       routeId: order.routeId, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats,
+      quotedFare: order.quotedFare ?? null, botManaged: order.botManaged === true ? true : { $ne: true },
       // Recheck the deadline at the write, not just at the initial read.
       $or: [{ driverId, offerExpiresAt: { $gt: new Date() } }, ...eligible.$or.slice(1)]
     }, { $set: { status: 'accepted', driverId }, $unset: { offerExpiresAt: 1 } }, { new: true, session });
     if (!accepted) fail(409, 'Offer expired or order changed');
     const updated = await Driver.updateOne({
-      ...driverFilter({ route, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats }), _id: driverId
+      ...driverFilter({ route, fromStop: order.fromStop, toStop: order.toStop, seats: order.seats }), _id: driverId,
+      ...(order.botManaged === true || order.quotedFare != null ? { fare: order.quotedFare ?? null } : {})
     }, { $inc: { availableSeats: -order.seats } }, { session });
     if (updated.modifiedCount !== 1) fail(409, 'Driver is not available for this trip');
     if (accepted.botManaged) await NotificationOutbox.create(['passenger', 'driver'].map((recipient) => ({
@@ -199,7 +242,7 @@ export async function rejectSelectedOrder({ orderId, driverId }) {
   return transaction(async (session) => {
     const order = await Order.findOneAndUpdate({
       _id: orderId, status: 'pending', driverId, offerExpiresAt: { $gt: new Date() }
-    }, { $addToSet: { excludedDriverIds: driverId }, $unset: { driverId: 1, offerExpiresAt: 1 } }, { new: true, session });
+    }, { $addToSet: { excludedDriverIds: driverId }, $unset: { driverId: 1, offerExpiresAt: 1, quotedFare: 1 } }, { new: true, session });
     if (!order) fail(409, 'No unexpired offer for this driver');
     if (order.botManaged) await NotificationOutbox.create([{ _id: `${orderId}:rejected:${driverId}:passenger`,
       orderId, driverId, excludedDriverIds: order.excludedDriverIds, type: 'rejected', recipient: 'passenger', status: 'pending' }], { session });
@@ -215,7 +258,7 @@ export async function expireSelectedOrder({ orderId }) {
     if (!order) return null;
     // Include the identity and deadline to avoid expiring a newer offer.
     const expired = await Order.findOneAndUpdate({ _id: orderId, status: 'pending', driverId: order.driverId, offerExpiresAt: order.offerExpiresAt },
-      { $addToSet: { excludedDriverIds: order.driverId }, $unset: { driverId: 1, offerExpiresAt: 1 } }, { new: true, session });
+      { $addToSet: { excludedDriverIds: order.driverId }, $unset: { driverId: 1, offerExpiresAt: 1, quotedFare: 1 } }, { new: true, session });
     if (!expired) return null;
     // The primary key is the offer identity, so uniqueness does not depend on
     // asynchronously built secondary indexes. A transaction retry uses the same key.

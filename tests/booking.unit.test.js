@@ -193,6 +193,8 @@ test('rejection and expiration exclude the selected driver and guard the deadlin
   assert.ok(operation.filter.offerExpiresAt.$gt instanceof Date);
   assert.equal(operation.update.$addToSet.excludedDriverIds, driverId);
   assert.equal(operation.update.$unset.driverId, 1);
+  assert.equal(operation.update.$unset.quotedFare, 1);
+  assert.equal(operation.update.$unset.creationQuotedFare, undefined);
   t.mock.method(Order, 'findOne', (filter) => {
     assert.ok(filter.offerExpiresAt.$lte instanceof Date);
     return query({ _id: orderId, driverId, offerExpiresAt: deadline });
@@ -207,6 +209,8 @@ test('rejection and expiration exclude the selected driver and guard the deadlin
   assert.equal(operation.filter.driverId, driverId);
   assert.equal(operation.filter.offerExpiresAt, deadline);
   assert.equal(operation.update.$addToSet.excludedDriverIds, driverId);
+  assert.equal(operation.update.$unset.quotedFare, 1);
+  assert.equal(operation.update.$unset.creationQuotedFare, undefined);
 });
 
 // Small matcher for the MongoDB predicates exercised below (including missing fields).
@@ -257,6 +261,7 @@ test('legacy HTTP eligibility preserves bot exclusivity and rechecks the write',
     ['legacy selected', { driverId }, true, true],
     ['legacy selected by another', { driverId: other }, true, false],
     ['legacy excluded driver', { excludedDriverIds: [driverId] }, true, false],
+    ['unassigned priced offer requires a new selection', { quotedFare: 10000 }, true, false],
     ['legacy unassigned without opt-in', {}, false, false],
     ['legacy selected without opt-in', { driverId }, false, false],
     ['bot unassigned', { botManaged: true }, true, false],
@@ -317,6 +322,7 @@ test('creation identity validates the exact original request even after order tr
   t.mock.method(Route, 'findById', () => query(route));
   t.mock.method(Passenger, 'exists', () => query(true));
   t.mock.method(Driver, 'findOne', () => query({ _id: driverId }));
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1 }));
   t.mock.method(NotificationOutbox, 'create', async (events, options) => {
     assert.equal(options.session, session);
     assert.equal(events[0].type, 'offer');
@@ -450,7 +456,7 @@ test('HTTP lists only eligible matching orders and opts in to legacy acceptance'
   t.mock.method(Order, 'findOne', (filter) => query(matches(base, filter) ? base : null));
   t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}, {}] }));
   t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => matches(base, filter) ? { ...base, ...update.$set } : null);
-  t.mock.method(Driver, 'updateOne', async () => ({ modifiedCount: 1 }));
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1, modifiedCount: 1 }));
   await acceptOrder(req, res, (error) => { throw error; });
   assert.equal(res.body.order.driverId, driverId);
   assert.equal(res.body.order.status, 'accepted');
@@ -481,7 +487,7 @@ test('bot transitions enqueue stable role events inside the transaction; legacy 
     seats: 1, status: 'pending', botManaged, offerExpiresAt: deadline, excludedDriverIds: [driverId] });
   t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
   t.mock.method(Driver, 'findOne', () => query({ _id: driverId }));
-  t.mock.method(Driver, 'updateOne', async () => ({ modifiedCount: 1 }));
+  t.mock.method(Driver, 'updateOne', async () => ({ matchedCount: 1, modifiedCount: 1 }));
   t.mock.method(Order, 'findOne', () => query(operation === 'assign' ? { ...base(), driverId: undefined, excludedDriverIds: [] } : base()));
   t.mock.method(Order, 'findById', () => query({ ...base(), status: 'accepted' }));
   t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => {
@@ -541,3 +547,352 @@ test('unassigned bot cancellation queues only its passenger', async (t) => {
   await new NotificationOutbox(events[0]).validate();
   await new NotificationOutbox({ _id: 'legacy', orderId, driverId: oid(), offerExpiresAt: new Date(), status: 'pending' }).validate();
 });
+
+test('creation fences the exact quote, preserves its original identity, and rejects missing or changed fares', async (t) => {
+  const args = { orderId: oid(), passengerId: oid(), routeId: oid(), driverId: oid(), fromStop: 0, toStop: 1, seats: 1, quotedFare: 0, botManaged: true };
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
+  let stored; let driverFare = 0; let fenceAllowed = true; let writes = 0;
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Order, 'findById', () => query(stored));
+  t.mock.method(Route, 'findById', () => query({ _id: args.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Driver, 'findOne', (filter) => query((filter.fare ?? undefined) === driverFare ? { _id: args.driverId, fare: driverFare } : null));
+  t.mock.method(Driver, 'updateOne', async (filter, update, options) => {
+    assert.equal(filter.fare, 0); assert.deepEqual(update, { $inc: { __v: 1 } }); assert.equal(options.session, session);
+    return { matchedCount: fenceAllowed ? 1 : 0 };
+  });
+  t.mock.method(Order, 'create', async ([doc]) => { writes++; stored = Order.hydrate(doc.toObject()); return [stored]; });
+  t.mock.method(NotificationOutbox, 'create', async (docs) => docs);
+  await assert.rejects(createPendingOrder({ ...args, quotedFare: undefined }), { status: 409 });
+  driverFare = 1;
+  await assert.rejects(createPendingOrder(args), { status: 409 });
+  driverFare = 0; fenceAllowed = false;
+  await assert.rejects(createPendingOrder(args), { status: 409 });
+  assert.equal(writes, 0);
+  fenceAllowed = true;
+  const order = await createPendingOrder(args);
+  assert.equal(order.quotedFare, 0); assert.equal(order.creationQuotedFare, 0);
+  order.quotedFare = 50000; order.driverId = oid();
+  assert.equal(await createPendingOrder(args), order);
+  await assert.rejects(createPendingOrder({ ...args, quotedFare: 50000 }), { status: 409 });
+  await assert.rejects(createPendingOrder({ ...args, quotedFare: undefined }), { status: 409 });
+  for (const value of [-1, 0.1, 1000000001, NaN, null, '0']) {
+    await assert.rejects(createPendingOrder({ ...args, quotedFare: value }), { status: 400 });
+  }
+});
+
+test('unquoted API creation accepts any driver fare and preserves request identity across retries', async (t) => {
+  const args = { orderId: oid(), passengerId: oid(), routeId: oid(), driverId: oid(), fromStop: 0, toStop: 1, seats: 1 };
+  let driverFare; let stored; let fenceAllowed = true; let creates = 0; let queries = 0; let simulateRetry = false;
+  const session = { async withTransaction(fn) { if (simulateRetry) await fn(); await fn(); }, async endSession() {} };
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Route, 'findById', () => query({ _id: args.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Order, 'findById', () => query(stored));
+  t.mock.method(Driver, 'findOne', (filter) => {
+    queries++;
+    assert.equal('fare' in filter, false);
+    return query({ _id: args.driverId, fare: driverFare });
+  });
+  t.mock.method(Driver, 'updateOne', async (filter, update, options) => {
+    assert.equal('fare' in filter, false);
+    assert.deepEqual(update, { $inc: { __v: 1 } });
+    assert.equal(options.session, session);
+    return { matchedCount: fenceAllowed ? 1 : 0 };
+  });
+  t.mock.method(Order, 'create', async ([doc]) => { creates++; stored = Order.hydrate(doc.toObject()); return [stored]; });
+  for (const fare of [undefined, null, 0, 25000]) {
+    driverFare = fare; stored = undefined;
+    const order = await createPendingOrder(args);
+    assert.equal(order.quotedFare, undefined);
+    assert.equal(order.creationQuotedFare, undefined);
+    assert.equal(String(order.creationDriverId), String(args.driverId));
+    driverFare = 50000;
+    assert.equal(await createPendingOrder(args), order);
+    await assert.rejects(createPendingOrder({ ...args, quotedFare: 25000 }), { status: 409 });
+  }
+  const previous = creates;
+  stored = undefined; fenceAllowed = false;
+  await assert.rejects(createPendingOrder(args), { status: 409 });
+  assert.equal(creates, previous);
+  stored = undefined; fenceAllowed = true; simulateRetry = true;
+  const retried = await createPendingOrder(args);
+  assert.equal(retried.quotedFare, undefined);
+  assert.equal(creates, previous + 1);
+  assert.ok(queries >= 6);
+});
+
+test('duplicate unquoted API creation adopts the original winning request after a fare change', async (t) => {
+  const args = { orderId: oid(), passengerId: oid(), routeId: oid(), driverId: oid(), fromStop: 0, toStop: 1, seats: 1 };
+  let inTransaction = true; let winner;
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() { inTransaction = false; } };
+  t.mock.method(mongoose, 'startSession', async () => { inTransaction = true; return session; });
+  t.mock.method(Order, 'findById', () => inTransaction ? query(null) : {
+    read(value) { assert.equal(value, 'primary'); return this; },
+    async readConcern(value) { assert.equal(value, 'majority'); return winner; }
+  });
+  t.mock.method(Route, 'findById', () => query({ _id: args.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Driver, 'findOne', (filter) => { assert.equal('fare' in filter, false); return query({ fare: 25000 }); });
+  t.mock.method(Driver, 'updateOne', async (filter) => { assert.equal('fare' in filter, false); return { matchedCount: 1 }; });
+  t.mock.method(Order, 'create', async ([doc]) => {
+    winner = Order.hydrate(doc.toObject());
+    winner.status = 'cancelled';
+    throw Object.assign(new Error('duplicate'), { code: 11000 });
+  });
+  const result = await createPendingOrder(args);
+  assert.equal(result, winner);
+  assert.equal(result.creationQuotedFare, undefined);
+  assert.equal(result.quotedFare, undefined);
+  assert.equal(result.status, 'cancelled');
+});
+
+test('unquoted API driver assignment and HTTP creation ignore a current fare', async (t) => {
+  const passengerId = oid(); const routeId = oid(); const driverId = oid(); const orderId = oid();
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
+  const order = { _id: orderId, passengerId, routeId, fromStop: 0, toStop: 1, seats: 1, status: 'pending', botManaged: false, quotedFare: 10000 };
+  let reads = 0; let fences = 0;
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Passenger, 'findOne', async () => ({ _id: passengerId }));
+  t.mock.method(User, 'findOne', async () => ({ _id: oid() }));
+  t.mock.method(Driver, 'findOne', (filter) => {
+    reads++; assert.equal('fare' in filter, false); return query({ _id: driverId, fare: 25000 });
+  });
+  t.mock.method(Driver, 'updateOne', async (filter, update, options) => {
+    fences++; assert.equal('fare' in filter, false); assert.equal(options.session, session);
+    assert.deepEqual(update, { $inc: { __v: 1 } }); return { matchedCount: 1 };
+  });
+  t.mock.method(Order, 'findOne', () => query(order));
+  t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => {
+    assert.deepEqual(filter.botManaged, { $ne: true });
+    assert.equal(update.$unset.quotedFare, 1);
+    return { ...order, ...update.$set, quotedFare: undefined };
+  });
+  t.mock.method(Order, 'create', async ([fields]) => [fields]);
+  const assigned = await assignDriver({ orderId, passengerId, driverId });
+  assert.equal(assigned.quotedFare, undefined);
+  const res = { status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } };
+  await createOrder({ telegramUser: { telegramId: '1' }, body: { routeId: String(routeId), driverId: String(driverId), fromStop: 0, toStop: 1, seats: 1 } }, res, (error) => { throw error; });
+  assert.equal(res.code, 201);
+  assert.equal(res.body.order.quotedFare, undefined);
+  assert.equal(reads, 2); assert.equal(fences, 2);
+});
+
+test('explicit API quotes still require an exact fare and transactional fence', async (t) => {
+  const args = { passengerId: oid(), routeId: oid(), driverId: oid(), fromStop: 0, toStop: 1, seats: 1, quotedFare: 0 };
+  let driverFare = 1; let fenceAllowed = true; let writes = 0;
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Route, 'findById', () => query({ _id: args.routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Passenger, 'exists', () => query(true));
+  t.mock.method(Driver, 'findOne', (filter) => {
+    assert.equal(filter.fare, 0);
+    return query(driverFare === 0 ? { fare: driverFare } : null);
+  });
+  t.mock.method(Driver, 'updateOne', async (filter, update, options) => {
+    assert.equal(filter.fare, 0); assert.equal(options.session, session);
+    assert.deepEqual(update, { $inc: { __v: 1 } });
+    return { matchedCount: fenceAllowed ? 1 : 0 };
+  });
+  t.mock.method(Order, 'create', async ([fields]) => { writes++; return [fields]; });
+  await assert.rejects(createPendingOrder(args), { status: 409 });
+  driverFare = 0; fenceAllowed = false;
+  await assert.rejects(createPendingOrder(args), { status: 409 });
+  assert.equal(writes, 0);
+  fenceAllowed = true;
+  assert.equal((await createPendingOrder(args)).quotedFare, 0);
+  assert.equal(writes, 1);
+});
+
+test('acceptance guards absent bot fares but preserves unpriced legacy API acceptance', async (t) => {
+  const driverId = oid(); const orderId = oid(); const routeId = oid();
+  let order; let driverFare; let seatFilter; let aborted = 0;
+  const session = { async withTransaction(fn) { try { await fn(); } catch (error) { aborted++; throw error; } }, async endSession() {} };
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Order, 'findOne', () => query(order));
+  t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => {
+    assert.equal(filter.quotedFare, order.quotedFare ?? null);
+    assert.deepEqual(filter.botManaged, order.botManaged ? true : { $ne: true });
+    return { ...order, ...update.$set };
+  });
+  t.mock.method(Driver, 'updateOne', async (filter) => {
+    seatFilter = filter;
+    return { modifiedCount: !('fare' in filter) || (filter.fare ?? null) === (driverFare ?? null) ? 1 : 0 };
+  });
+  t.mock.method(NotificationOutbox, 'create', async (events) => events);
+  const base = { _id: orderId, routeId, driverId, fromStop: 0, toStop: 1, seats: 1, status: 'pending' };
+  for (const quotedFare of [undefined, null]) {
+    order = { ...base, botManaged: true, quotedFare }; driverFare = 0;
+    await assert.rejects(acceptSelectedOrder({ orderId, driverId }), { status: 409 });
+    assert.equal(seatFilter.fare, null);
+    driverFare = undefined;
+    await acceptSelectedOrder({ orderId, driverId });
+    assert.equal(seatFilter.fare, null);
+    order = { ...base, botManaged: false, quotedFare }; driverFare = 25000;
+    await acceptSelectedOrder({ orderId, driverId, allowLegacy: true });
+    assert.equal('fare' in seatFilter, false);
+  }
+  order = { ...base, botManaged: false, quotedFare: 0 }; driverFare = 25000;
+  await assert.rejects(acceptSelectedOrder({ orderId, driverId, allowLegacy: true }), { status: 409 });
+  assert.equal(seatFilter.fare, 0);
+  assert.equal(aborted, 3);
+});
+
+test('rejected and expired quotes are removed without changing creation identity or blocking legacy acceptance', async (t) => {
+  const passengerId = oid(); const routeId = oid(); const driverId = oid(); const nextDriver = oid(); const orderId = oid();
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
+  let current; let phase;
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(Order, 'findById', () => query(current));
+  t.mock.method(Order, 'findOne', () => query({ ...current }));
+  t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => {
+    if (phase === 'accept') {
+      assert.equal(matches(current, filter), true);
+      current = { ...current, ...update.$set };
+    } else {
+      assert.equal(filter.driverId, driverId);
+      assert.equal(update.$unset.quotedFare, 1);
+      current.excludedDriverIds = [driverId];
+    }
+    for (const key of Object.keys(update.$unset || {})) delete current[key];
+    return current;
+  });
+  t.mock.method(Driver, 'updateOne', async (filter) => {
+    assert.equal('fare' in filter, false);
+    return { modifiedCount: 1 };
+  });
+  t.mock.method(NotificationOutbox, 'create', async (events) => events);
+  const args = { orderId, passengerId, routeId, driverId, fromStop: 0, toStop: 1, seats: 1, quotedFare: 10000 };
+  for (const operation of ['reject', 'expire']) {
+    phase = operation;
+    current = { _id: orderId, passengerId, routeId, driverId, creationDriverId: driverId, creationQuotedFare: 10000,
+      fromStop: 0, toStop: 1, seats: 1, quotedFare: 10000, botManaged: false, status: 'pending',
+      offerExpiresAt: new Date(Date.now() + (operation === 'reject' ? 60000 : -60000)) };
+    if (operation === 'reject') await rejectSelectedOrder({ orderId, driverId });
+    else await expireSelectedOrder({ orderId });
+    assert.equal(current.quotedFare, undefined);
+    assert.equal(current.creationQuotedFare, 10000);
+    assert.equal(await createPendingOrder(args), current);
+    await assert.rejects(createPendingOrder({ ...args, quotedFare: undefined }), { status: 409 });
+    phase = 'accept';
+    const accepted = await acceptSelectedOrder({ orderId, driverId: nextDriver, allowLegacy: true });
+    assert.equal(accepted.status, 'accepted');
+    assert.equal(accepted.driverId, nextDriver);
+    assert.equal(accepted.creationQuotedFare, 10000);
+  }
+});
+
+test('reassignment replaces only the selected quote and acceptance guards that snapshot', async (t) => {
+  const orderId = oid(); const passengerId = oid(); const driverId = oid(); const routeId = oid();
+  const session = { async withTransaction(fn) { await fn(); }, async endSession() {} };
+  let order = { _id: orderId, passengerId, routeId, fromStop: 0, toStop: 1, seats: 2, status: 'pending', quotedFare: 12000, botManaged: true };
+  let driverFare = 25000; let seatFilter; let available = true;
+  t.mock.method(mongoose, 'startSession', async () => session);
+  t.mock.method(NotificationOutbox, 'create', async (events) => events);
+  t.mock.method(Route, 'findById', () => query({ _id: routeId, isActive: true, orderedStops: [{}, {}] }));
+  t.mock.method(Order, 'findOne', () => query(order));
+  t.mock.method(Driver, 'findOne', (filter) => query((filter.fare ?? undefined) === driverFare ? { fare: driverFare } : null));
+  t.mock.method(Driver, 'updateOne', async (filter, update) => {
+    if (update.$inc.__v) return { matchedCount: filter.fare === (driverFare ?? null) ? 1 : 0 };
+    seatFilter = filter;
+    return { modifiedCount: available && (!('fare' in filter) || (filter.fare ?? undefined) === driverFare) ? 1 : 0 };
+  });
+  t.mock.method(Order, 'findOneAndUpdate', async (filter, update) => {
+    if (update.$set.status === 'accepted') {
+      assert.equal(filter.quotedFare, order.quotedFare ?? null);
+      return { ...order, status: 'accepted' };
+    }
+    order = { ...order, ...update.$set };
+    if (update.$unset?.quotedFare) delete order.quotedFare;
+    return order;
+  });
+  await assert.rejects(assignDriver({ orderId, passengerId, driverId, quotedFare: 12000 }), { status: 409 });
+  await assert.rejects(assignDriver({ orderId, passengerId, driverId }), { status: 409 });
+  await assignDriver({ orderId, passengerId, driverId, quotedFare: 25000 });
+  assert.equal(order.quotedFare, 25000);
+  driverFare = 30000;
+  await assert.rejects(acceptSelectedOrder({ orderId, driverId }), { status: 409 });
+  assert.equal(seatFilter.fare, 25000);
+  driverFare = 25000;
+  assert.equal((await acceptSelectedOrder({ orderId, driverId })).status, 'accepted');
+  order = { ...order, driverId: null }; driverFare = undefined;
+  await assignDriver({ orderId, passengerId, driverId });
+  assert.equal(order.quotedFare, undefined);
+  await acceptSelectedOrder({ orderId, driverId });
+  assert.equal(seatFilter.fare, null);
+});
+
+test('real replica set commits fare snapshots and rejects changed prices without consuming seats',
+  { skip: !process.env.MONGODB_TEST_URI && 'MONGODB_TEST_URI is not configured' }, async () => {
+    await mongoose.connect(process.env.MONGODB_TEST_URI, { dbName: `fare_test_${oid()}`, serverSelectionTimeoutMS: 10000 });
+    try {
+      const route = await Route.create({ name: 'Fare test', orderedStops: [0, 1].map((n) => ({ name: `S${n}`, order: n, latitude: 0, longitude: 0 })) });
+      const passenger = await Passenger.create({ userId: oid() });
+      const common = { isActive: true, activeRoute: route._id, direction: 'forward', fromStopIndex: 0, toStopIndex: 1,
+        pickupAlongRoute: true, totalSeats: 2, availableSeats: 2 };
+      const first = await Driver.create({ ...common, userId: oid(), fare: 10000 });
+      const second = await Driver.create({ ...common, userId: oid(), fare: 20000 });
+      const args = { orderId: oid(), passengerId: passenger._id, routeId: route._id, fromStop: 0, toStop: 1,
+        seats: 1, driverId: first._id, quotedFare: 10000, botManaged: true };
+      const order = await createPendingOrder(args);
+      assert.equal(order.quotedFare, 10000);
+      await Driver.updateOne({ _id: first._id }, { $set: { fare: 15000 } });
+      await assert.rejects(acceptSelectedOrder({ orderId: order._id, driverId: first._id }), { status: 409 });
+      assert.equal((await Driver.findById(first._id)).availableSeats, 2);
+      assert.equal((await Order.findById(order._id)).status, 'pending');
+      await rejectSelectedOrder({ orderId: order._id, driverId: first._id });
+      const rejected = await Order.findById(order._id);
+      assert.equal(rejected.quotedFare, undefined);
+      assert.equal(rejected.creationQuotedFare, 10000);
+      assert.equal((await createPendingOrder(args)).quotedFare, undefined);
+      await assert.rejects(assignDriver({ orderId: order._id, passengerId: passenger._id, driverId: second._id, quotedFare: 10000 }), { status: 409 });
+      const reassigned = await assignDriver({ orderId: order._id, passengerId: passenger._id, driverId: second._id, quotedFare: 20000 });
+      assert.equal(reassigned.quotedFare, 20000); assert.equal(reassigned.creationQuotedFare, 10000);
+      assert.equal((await createPendingOrder(args)).quotedFare, 20000);
+      await assert.rejects(createPendingOrder({ ...args, quotedFare: 20000 }), { status: 409 });
+      const accepted = await acceptSelectedOrder({ orderId: order._id, driverId: second._id });
+      assert.equal(accepted.quotedFare, 20000);
+      assert.equal((await Driver.findById(second._id)).availableSeats, 1);
+    } finally {
+      await mongoose.connection.dropDatabase();
+      await mongoose.disconnect();
+    }
+  });
+
+test('real replica set preserves unpriced API compatibility and fences unpriced bot offers',
+  { skip: !process.env.MONGODB_TEST_URI && 'MONGODB_TEST_URI is not configured' }, async () => {
+    await mongoose.connect(process.env.MONGODB_TEST_URI, { dbName: `unpriced_test_${oid()}`, serverSelectionTimeoutMS: 10000 });
+    try {
+      const route = await Route.create({ name: 'Unpriced test', orderedStops: [0, 1].map((n) => ({ name: `S${n}`, order: n, latitude: 0, longitude: 0 })) });
+      const passenger = await Passenger.create({ userId: oid() });
+      const common = { isActive: true, activeRoute: route._id, direction: 'forward', fromStopIndex: 0, toStopIndex: 1,
+        pickupAlongRoute: true, totalSeats: 4, availableSeats: 4 };
+      const apiDriver = await Driver.create({ ...common, userId: oid(), fare: 25000 });
+      const botDriver = await Driver.create({ ...common, userId: oid() });
+      const base = { passengerId: passenger._id, routeId: route._id, fromStop: 0, toStop: 1, seats: 1 };
+      const apiArgs = { ...base, orderId: oid(), driverId: apiDriver._id };
+      const orders = await Promise.all(Array.from({ length: 4 }, () => createPendingOrder(apiArgs)));
+      assert.ok(orders.every((item) => String(item._id) === String(apiArgs.orderId) && item.quotedFare == null));
+      assert.equal(await Order.countDocuments({ _id: apiArgs.orderId }), 1);
+      await Driver.updateOne({ _id: apiDriver._id }, { $set: { fare: 30000 } });
+      assert.equal((await createPendingOrder(apiArgs)).creationQuotedFare, undefined);
+      assert.equal((await acceptSelectedOrder({ orderId: apiArgs.orderId, driverId: apiDriver._id, allowLegacy: true })).status, 'accepted');
+      assert.equal((await Driver.findById(apiDriver._id)).availableSeats, 3);
+
+      const botArgs = { ...base, orderId: oid(), driverId: botDriver._id, botManaged: true };
+      await createPendingOrder(botArgs);
+      await Driver.updateOne({ _id: botDriver._id }, { $set: { fare: 0 } });
+      await assert.rejects(acceptSelectedOrder({ orderId: botArgs.orderId, driverId: botDriver._id }), { status: 409 });
+      assert.equal((await Driver.findById(botDriver._id)).availableSeats, 4);
+      assert.equal((await Order.findById(botArgs.orderId)).status, 'pending');
+      await Driver.updateOne({ _id: botDriver._id }, { $unset: { fare: 1 } });
+      assert.equal((await acceptSelectedOrder({ orderId: botArgs.orderId, driverId: botDriver._id })).status, 'accepted');
+    } finally {
+      await mongoose.connection.dropDatabase();
+      await mongoose.disconnect();
+    }
+  });

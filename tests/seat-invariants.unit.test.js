@@ -95,10 +95,12 @@ test('mock: successful route updates preserve unrelated fields and force a write
   assert.equal(res.body.success, true);
   assert.equal(res.body.activeRoute.direction, 'forward');
   assert.equal(state.writes[0].update.$inc.__v, 1);
+  assert.deepEqual(state.writes[0].update.$unset, { fare: 1 });
   assert.equal('availableSeats' in state.writes[0].update.$set, false);
   res = response(); await startRoute(request({ fromStopIndex: 2, toStopIndex: 0, seats: 3 }), res);
   assert.equal(res.body.activeRoute.direction, 'reverse');
   assert.equal(state.writes[1].update.$set.availableSeats, 3);
+  assert.deepEqual(state.writes[1].update.$unset, { fare: 1 });
   res = response(); await endRoute(request(), res);
   assert.equal(res.body.success, true);
   assert.deepEqual(state.writes[2].update.$unset, { activeRoute: 1, direction: 1, fromStopIndex: 1, toStopIndex: 1 });
@@ -120,6 +122,8 @@ test('mock: retried transaction rechecks active orders after a conflicting accep
   const res = response(); await startRoute(request({ seats: 4 }), res);
   assert.equal(res.code, 409);
   assert.equal(state.queries, 2);
+  assert.deepEqual(state.writes[0].update.$unset, { fare: 1 });
+  assert.equal(state.writes.length, 1);
   assert.equal(state.ended, true);
 });
 
