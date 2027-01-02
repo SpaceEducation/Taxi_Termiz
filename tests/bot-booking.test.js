@@ -92,13 +92,15 @@ test('simultaneous repeated driver selections claim the conversation once', asyn
   assert.ok(offer);
   assert.ok(!offer.text.includes('+123456789'));
   assert.ok(!offer.text.includes('Ali'));
+  assert.match(offer.text, /📞 Telefon: 🔒 qabul qilgandan keyin ochiladi/);
+  assert.deepEqual(offer.reply_markup.inline_keyboard[0].map((item) => item.text), ['✅ Qabul qilish', '❌ Rad etish']);
   assert.ok(!offer.parse_mode);
   const removed = calls.filter((c) => c.method === 'editMessageReplyMarkup');
   assert.equal(removed.length, 1);
   assert.equal(removed[0].message_id, 123);
   assert.deepEqual(removed[0].reply_markup, { inline_keyboard: [] });
   const confirmation = calls.find((c) => c.method === 'sendMessage' && c.chat_id === '44');
-  assert.equal(confirmation.text, 'Buyurtma haydovchiga yuborildi.');
+  assert.match(confirmation.text, /🟡 Buyurtma haydovchiga yuborildi/);
   assert.match(confirmation.reply_markup.inline_keyboard[0][0].callback_data, /^o:cancel:/);
   await handleBookingUpdate(callback(data, 'retry'), 'passenger');
   assert.equal(created, 1);
@@ -686,7 +688,7 @@ test('failed markup removal does not prevent the order from being committed', as
   t.mock.method(mongoose, 'startSession', async () => ({ async withTransaction(fn) { await fn(); }, async endSession() {} }));
   await handleBookingUpdate(callback(`b:once:pick:${driverId}`), 'passenger');
   assert.equal(user.botState.step, 'offered');
-  assert.ok(calls.some((c) => c.method === 'sendMessage' && c.text === 'Buyurtma haydovchiga yuborildi.'));
+  assert.ok(calls.some((c) => c.method === 'sendMessage' && /Buyurtma haydovchiga yuborildi/.test(c.text)));
 });
 
 test('role menus expose required entries and passenger booking aliases start the same flow', async (t) => {
@@ -810,7 +812,7 @@ test('driver active orders are filtered separately from history and old history 
   t.mock.method(Passenger, 'findById', async () => null);
   await handleBookingUpdate(message('Faol buyurtmalar'), 'driver');
   assert.match(calls[0].text, /faol buyurtma/);
-  assert.deepEqual(calls.slice(1).map((c) => c.text.match(/Holat: (\w+)/)[1]), ['pending', 'accepted', 'in_progress']);
+  assert.deepEqual(calls.slice(1).map((c) => c.text.match(/Holat: (.+)/)[1]), ['🟡 Kutilmoqda', '✅ Qabul qilindi', '🚕 Safarda']);
   for (const [index, order] of orders.slice(0, 3).entries()) {
     const buttons = calls[index + 1].reply_markup?.inline_keyboard.flat() || [];
     assert.equal(buttons.some((b) => b.callback_data === `o:complete:${order._id}`), ['accepted', 'in_progress'].includes(order.status));
@@ -819,7 +821,7 @@ test('driver active orders are filtered separately from history and old history 
     const start = calls.length;
     await handleBookingUpdate(message(text), 'driver');
     assert.match(calls[start].text, /So‘nggi 10 ta buyurtma/);
-    assert.deepEqual(calls.slice(start + 1).map((c) => c.text.match(/Holat: (\w+)/)[1]), orders.map((o) => o.status));
+    assert.deepEqual(calls.slice(start + 1).map((c) => c.text.match(/Holat: (.+)/)[1]), orders.map((o) => ({ pending: '🟡 Kutilmoqda', accepted: '✅ Qabul qilindi', in_progress: '🚕 Safarda', completed: '🏁 Yakunlandi', cancelled: '⛔ Bekor qilindi' }[o.status])));
     for (const [index, order] of orders.entries()) {
       const buttons = calls[start + index + 1].reply_markup?.inline_keyboard.flat() || [];
       assert.equal(buttons.some((b) => b.callback_data === `o:complete:${order._id}`), ['accepted', 'in_progress'].includes(order.status));

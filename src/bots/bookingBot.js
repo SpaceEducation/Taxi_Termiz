@@ -41,6 +41,7 @@ function validQuoteTag(user, token, driverId, fare, tag) {
     timingSafeEqual(Buffer.from(expected), Buffer.from(tag));
 }
 const routeName = (route) => route?.kind === 'point_to_point' ? 'Aniq yo‘nalish' : label(route?.name);
+const orderStatusBadge = (status) => ({ pending: '🟡 Kutilmoqda', accepted: '✅ Qabul qilindi', in_progress: '🚕 Safarda', completed: '🏁 Yakunlandi', cancelled: '⛔ Bekor qilindi' }[status] || label(status));
 const stateData = (state) => ({ routeId: state.routeId, fromStop: state.fromStop, toStop: state.toStop, seats: state.seats,
   orderId: state.orderId, originRegion: state.originRegion, originPlace: state.originPlace, destRegion: state.destRegion,
   destPlace: state.destPlace, fare: state.fare, fareAfterMessageId: state.fareAfterMessageId, nationwide: state.nationwide, noRoute: state.noRoute });
@@ -195,7 +196,7 @@ async function renderState(user, role, profile, requestedPage = 0) {
 
 async function orderSummary(order) {
   const route = await Route.findById(order.routeId);
-  return `${routeName(route)}: ${label(route?.orderedStops?.[order.fromStop]?.name)} → ${label(route?.orderedStops?.[order.toStop]?.name)}\nO‘rin: ${order.seats}\nHolat: ${order.status}${fareText(order.quotedFare)}`;
+  return `📍 ${routeName(route)}: ${label(route?.orderedStops?.[order.fromStop]?.name)} → ${label(route?.orderedStops?.[order.toStop]?.name)}\n💺 O‘rin: ${order.seats}\n📌 Holat: ${orderStatusBadge(order.status)}${fareText(order.quotedFare) ? `\n💰 ${fareText(order.quotedFare).trim()}` : ''}`;
 }
 
 async function history(user, role, profile, activeOnly = false) {
@@ -209,11 +210,11 @@ async function history(user, role, profile, activeOnly = false) {
   await deliver(botFor(role), user.telegramId, activeOnly ? 'So‘nggi 10 ta faol buyurtma:' : 'So‘nggi 10 ta buyurtma:', menu(role, profile));
   for (const order of orders) {
     const rows = [];
-    if (role === 'driver' && order.status === 'pending' && order.offerExpiresAt > new Date()) rows.push([button('Qabul qilish', `o:accept:${order._id}`), button('Rad etish', `o:reject:${order._id}`)]);
-    if (role === 'driver' && ['accepted', 'in_progress'].includes(order.status)) rows.push([button('Safarni yakunlash', `o:complete:${order._id}`)]);
-    if (role === 'passenger' && order.status === 'pending' && !order.driverId) rows.push([button('Haydovchi tanlash', `o:choose:${order._id}`)]);
-    if (['pending', 'accepted'].includes(order.status)) rows.push([button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]);
-    if (order.status === 'accepted') rows.push([button('Aloqa ma’lumotlari', `o:contact:${order._id}`)]);
+    if (role === 'driver' && order.status === 'pending' && order.offerExpiresAt > new Date()) rows.push([button('✅ Qabul qilish', `o:accept:${order._id}`), button('❌ Rad etish', `o:reject:${order._id}`)]);
+    if (role === 'driver' && ['accepted', 'in_progress'].includes(order.status)) rows.push([button('🏁 Safarni yakunlash', `o:complete:${order._id}`)]);
+    if (role === 'passenger' && order.status === 'pending' && !order.driverId) rows.push([button('🚕 Haydovchi tanlash', `o:choose:${order._id}`)]);
+    if (['pending', 'accepted'].includes(order.status)) rows.push([button('🚫 Buyurtmani bekor qilish', `o:cancel:${order._id}`)]);
+    if (order.status === 'accepted') rows.push([button('📞 Aloqa ma’lumotlari', `o:contact:${order._id}`)]);
     await deliver(botFor(role), user.telegramId, await orderSummary(order), rows.length ? inline(rows) : {});
   }
 }
@@ -247,8 +248,8 @@ async function offerNotification(order) {
   const driver = await Driver.findById(order.driverId);
   const owner = driver && await User.findById(driver.userId);
   if (!owner) return;
-  const text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${await orderSummary(current)}`;
-  await deliver('taxi', owner.telegramId, text, inline([[button('Qabul qilish', `o:accept:${order._id}`), button('Rad etish', `o:reject:${order._id}`)]]));
+  const text = `🟢 YANGI BUYURTMA\n━━━━━━━━━━━━━━\n${await orderSummary(current)}\n👤 Yo‘lovchi: qabul qilingach ko‘rsatiladi\n📞 Telefon: 🔒 qabul qilgandan keyin ochiladi\n⏳ 2 daqiqa ichida javob bering`;
+  await deliver('taxi', owner.telegramId, text, inline([[button('✅ Qabul qilish', `o:accept:${order._id}`), button('❌ Rad etish', `o:reject:${order._id}`)]]));
 }
 
 async function notifyParties(order, kind) {
@@ -257,11 +258,13 @@ async function notifyParties(order, kind) {
   if (kind === 'accepted') {
     // Only the two authenticated parties to this accepted order receive contact details.
     if (pUser && dUser) {
-      await deliver('client', pUser.telegramId, `Buyurtmangiz tasdiqlandi! Safaringiz bexatar o‘tsin!\nHaydovchi: ${plain(dUser.fullName)}\nTelefon: ${phone(dUser.phone)}\nAvtomobil: ${plain(driver.carModel)} ${plain(driver.carNumber)}`);
-      await deliver('taxi', dUser.telegramId, `Buyurtma qabul qilindi.\nYo‘lovchi: ${plain(pUser.fullName)}\nTelefon: ${phone(pUser.phone)}`);
+      await deliver('client', pUser.telegramId, `✅ HAYDOVCHI SIZNI QABUL QILDI!\nSafaringiz bexatar o‘tsin. Haydovchi bilan telefon orqali bog‘laning:\n\n👤 Haydovchi: ${plain(dUser.fullName)}\n📞 Telefon: ${phone(dUser.phone)}\n🚘 Avtomobil: ${plain(driver.carModel)} ${plain(driver.carNumber)}`,
+        inline([[button('📞 Aloqa ma’lumotlari', `o:contact:${order._id}`)]]));
+      await deliver('taxi', dUser.telegramId, `✅ BUYURTMA QABUL QILINDI\nYo‘lovchi bilan bog‘lanish uchun raqam:\n\n👤 Yo‘lovchi: ${plain(pUser.fullName)}\n📞 Telefon: ${phone(pUser.phone)}`,
+        inline([[button('📞 Aloqa ma’lumotlari', `o:contact:${order._id}`)]]));
     }
   } else {
-    if (pUser) await deliver('client', pUser.telegramId, kind === 'rejected' ? 'Haydovchi rad etdi. Boshqa haydovchini tanlang.' : 'Buyurtma bekor qilindi.', kind === 'rejected' ? inline([[button('Haydovchi tanlash', `o:choose:${order._id}`)], [button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]) : menu('passenger'));
+    if (pUser) await deliver('client', pUser.telegramId, kind === 'rejected' ? '⚠️ Haydovchi buyurtmani rad etdi. Boshqa haydovchini tanlang.' : '⛔ Buyurtma bekor qilindi.', kind === 'rejected' ? inline([[button('🚕 Haydovchi tanlash', `o:choose:${order._id}`)], [button('🚫 Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]) : menu('passenger'));
     if (dUser && kind === 'cancelled') await deliver('taxi', dUser.telegramId, 'Buyurtma bekor qilindi.');
   }
 }
@@ -414,7 +417,7 @@ async function completePassengerClaim(user, state, order) {
   if (order.status === 'pending' && String(order.driverId) === String(state.selectedDriverId) && order.offerExpiresAt > new Date()) {
     try { await offerNotification(order); }
     catch (error) { console.error('[BOT_OFFER_ERROR]', { error: error.name }); }
-    await deliver('client', user.telegramId, `Buyurtma haydovchiga yuborildi.${fareText(order.quotedFare)}`, inline([[button('Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]));
+    await deliver('client', user.telegramId, `🟡 Buyurtma haydovchiga yuborildi.${fareText(order.quotedFare)}`, inline([[button('🚫 Buyurtmani bekor qilish', `o:cancel:${order._id}`)]]));
   } else {
     await deliver('client', user.telegramId, 'Buyurtma holatini Buyurtmalarim orqali ko‘ring.', menu('passenger'));
   }

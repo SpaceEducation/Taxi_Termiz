@@ -190,6 +190,8 @@ test('booking notifications target the correct private parties with current call
     assert.equal(sentBot, bot); assert.equal(sentChat, chat);
     if (sharedPhone) assert.ok(text.includes(sharedPhone));
     else assert.doesNotMatch(text, /99890/);
+    if (type === 'offer') assert.match(text, /📞 Telefon: 🔒 qabul qilgandan keyin ochiladi/);
+    if (type === 'accepted' && role === 'passenger') assert.match(text, /HAYDOVCHI SIZNI QABUL QILDI[\s\S]*📞 Telefon:/);
     const ownPhone = role === 'driver' ? '+998907654321' : '+998901234567';
     assert.ok(!text.includes(ownPhone));
     if (action) assert.ok(extra.reply_markup.inline_keyboard.flat().some((b) => b.callback_data === `o:${action}:order`));

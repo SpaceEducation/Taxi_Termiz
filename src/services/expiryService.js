@@ -52,25 +52,25 @@ async function prepareNotification(event, deps) {
   const dUser = driver && await users.findById(driver.userId);
   const user = recipient === 'passenger' ? pUser : dUser;
   if (!user?.telegramId || !/^[1-9]\d*$/.test(String(user.telegramId)) || (type !== 'expired' && user.role !== recipient)) throw new Error('Recipient unavailable');
-  const choose = inline([[button('Haydovchi tanlash', 'choose', event.orderId)], [button('Buyurtmani bekor qilish', 'cancel', event.orderId)]]);
+  const choose = inline([[button('🚕 Haydovchi tanlash', 'choose', event.orderId)], [button('🚫 Buyurtmani bekor qilish', 'cancel', event.orderId)]]);
   let text; let extra = {};
   if (type === 'expired') {
     text = 'Haydovchining javob muddati tugadi. Boshqa haydovchini tanlang.';
-    extra = inline([[button('Haydovchi tanlash', 'choose', event.orderId)]]);
+    extra = inline([[button('🚕 Haydovchi tanlash', 'choose', event.orderId)]]);
   } else if (type === 'offer') {
     if (!pUser || pUser.role !== 'passenger') throw new Error('Passenger unavailable');
     const route = await routes.findById(order.routeId);
     if (!route) throw new Error('Route unavailable');
     const fare = Number.isSafeInteger(order.quotedFare) && order.quotedFare >= 0 ? `\nNarx: ${order.quotedFare.toLocaleString('en-US')} so‘m` : '';
     const title = route.kind === 'point_to_point' ? 'Aniq yo‘nalish' : plain(route.name, 60);
-    text = `Yangi buyurtma (2 daqiqa ichida javob bering):\n${title}: ${plain(route.orderedStops?.[order.fromStop]?.name, 60)} → ${plain(route.orderedStops?.[order.toStop]?.name, 60)}\nO‘rin: ${order.seats}${fare}\nYo‘lovchi: ${plain(pUser.fullName)}`;
-    extra = inline([[button('Qabul qilish', 'accept', event.orderId), button('Rad etish', 'reject', event.orderId)]]);
+    text = `🟢 YANGI BUYURTMA\n━━━━━━━━━━━━━━\n📍 ${title}: ${plain(route.orderedStops?.[order.fromStop]?.name, 60)} → ${plain(route.orderedStops?.[order.toStop]?.name, 60)}\n💺 O‘rin: ${order.seats}${fare ? `\n💰 ${fare.trim()}` : ''}\n👤 Yo‘lovchi: qabul qilingach ko‘rsatiladi\n📞 Telefon: 🔒 qabul qilgandan keyin ochiladi\n⏳ 2 daqiqa ichida javob bering`;
+    extra = inline([[button('✅ Qabul qilish', 'accept', event.orderId), button('❌ Rad etish', 'reject', event.orderId)]]);
   } else if (type === 'accepted') {
     if (!pUser || pUser.role !== 'passenger' || !dUser || dUser.role !== 'driver') throw new Error('Booking party unavailable');
     text = recipient === 'passenger'
-      ? `Buyurtmangiz tasdiqlandi! Safaringiz bexatar o‘tsin!\nHaydovchi: ${plain(dUser.fullName)}\nTelefon: ${phone(dUser.phone)}\nAvtomobil: ${plain(driver.carModel, 80)} ${plain(driver.carNumber, 30)}`
-      : `Buyurtma qabul qilindi.\nYo‘lovchi: ${plain(pUser.fullName)}\nTelefon: ${phone(pUser.phone)}`;
-    extra = inline([[button('Aloqa ma’lumotlari', 'contact', event.orderId)], [button('Buyurtmani bekor qilish', 'cancel', event.orderId)]]);
+      ? `✅ HAYDOVCHI SIZNI QABUL QILDI!\nSafaringiz bexatar o‘tsin. Haydovchi bilan telefon orqali bog‘laning:\n\n👤 Haydovchi: ${plain(dUser.fullName)}\n📞 Telefon: ${phone(dUser.phone)}\n🚘 Avtomobil: ${plain(driver.carModel, 80)} ${plain(driver.carNumber, 30)}`
+      : `✅ BUYURTMA QABUL QILINDI\nYo‘lovchi bilan bog‘lanish uchun raqam:\n\n👤 Yo‘lovchi: ${plain(pUser.fullName)}\n📞 Telefon: ${phone(pUser.phone)}`;
+    extra = inline([[button('📞 Aloqa ma’lumotlari', 'contact', event.orderId)], [button('🚫 Buyurtmani bekor qilish', 'cancel', event.orderId)]]);
   } else if (type === 'rejected') {
     text = 'Haydovchi rad etdi. Boshqa haydovchini tanlang.';
     extra = choose;

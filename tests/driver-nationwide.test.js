@@ -216,7 +216,7 @@ test('stopping with an active order shows order-management actions and leaves dr
   assert.deepEqual(inactiveMenu.reply_markup.keyboard.flat().map((button) => button.text), ['🟢 Ishni boshlash', '🧭 Yo‘nalishim']);
   const managedOrder = sent.find((call) => call.reply_markup?.inline_keyboard?.flat().some((button) => button.callback_data?.startsWith('o:')));
   assert.ok(managedOrder, 'active order summary should include management buttons');
-  assert.deepEqual(managedOrder.reply_markup.inline_keyboard.flat().map((button) => button.text), ['Safarni yakunlash', 'Buyurtmani bekor qilish', 'Aloqa ma’lumotlari']);
+  assert.deepEqual(managedOrder.reply_markup.inline_keyboard.flat().map((button) => button.text), ['🏁 Safarni yakunlash', '🚫 Buyurtmani bekor qilish', '📞 Aloqa ma’lumotlari']);
   assert.equal(f.driver.isActive, false);
 });
 
