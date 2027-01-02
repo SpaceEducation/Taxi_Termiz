@@ -13,7 +13,7 @@ const userSchema = new mongoose.Schema({
     completed: { type: Boolean, default: false }
   },
   botState: {
-    step: { type: String, enum: ['route', 'from', 'to', 'seats', 'drivers', 'creating', 'offered', 'choice', 'originRegion', 'originPlace', 'destRegion', 'destPlace', 'fare', 'review', 'resolving', 'settings'] },
+    step: { type: String, enum: ['route', 'from', 'to', 'seats', 'drivers', 'creating', 'offered', 'choice', 'trips', 'originRegion', 'originPlace', 'destRegion', 'destPlace', 'fare', 'review', 'resolving', 'settings'] },
     nonce: { type: String, maxlength: 16 },
     routeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Route' },
     fromStop: { type: Number, min: 0 },

@@ -120,7 +120,7 @@ test('nationwide destination displays clickable seat options and creates no rout
 test('nationwide driver start: navigation, fare validation, confirmation, fencing, and stop', async (t) => {
   const f = fixture(t);
   await f.send('/menu');
-  assert.deepEqual(lastMessage(f).reply_markup.keyboard.flat().map((b) => b.text), ['🟢 Ishni boshlash']);
+  assert.deepEqual(lastMessage(f).reply_markup.keyboard.flat().map((b) => b.text), ['🟢 Ishni boshlash', '🧭 Yo‘nalishim']);
   await f.send('🟢 Ishni boshlash');
   assert.equal(f.user.botState.step, 'originRegion');
   assert.equal(lastMessage(f).reply_markup.inline_keyboard.flat().filter((b) => b.callback_data.includes(':region:')).length, 14);
@@ -158,7 +158,7 @@ test('nationwide driver start: navigation, fare validation, confirmation, fencin
   await f.act('cancel');
   await f.send('💰 Balans'); assert.match(lastMessage(f).text, /joriy qilinmagan/);
   await f.send('🔴 Ishni tugatish'); assert.equal(f.driver.isActive, false);
-  assert.deepEqual(lastMessage(f).reply_markup.keyboard.flat().map((b) => b.text), ['🟢 Ishni boshlash']);
+  assert.deepEqual(lastMessage(f).reply_markup.keyboard.flat().map((b) => b.text), ['🟢 Ishni boshlash', '🧭 Yo‘nalishim']);
   assert.ok(f.calls.flatMap((c) => c.reply_markup?.inline_keyboard?.flat() || []).every((b) => Buffer.byteLength(b.callback_data) < 64));
 });
 
@@ -213,7 +213,7 @@ test('stopping with an active order shows order-management actions and leaves dr
   assert.equal(f.driver.isActive, false);
   const sent = f.calls.filter((call) => call.method === 'sendMessage');
   const inactiveMenu = sent.find((call) => call.reply_markup?.keyboard);
-  assert.deepEqual(inactiveMenu.reply_markup.keyboard.flat().map((button) => button.text), ['🟢 Ishni boshlash']);
+  assert.deepEqual(inactiveMenu.reply_markup.keyboard.flat().map((button) => button.text), ['🟢 Ishni boshlash', '🧭 Yo‘nalishim']);
   const managedOrder = sent.find((call) => call.reply_markup?.inline_keyboard?.flat().some((button) => button.callback_data?.startsWith('o:')));
   assert.ok(managedOrder, 'active order summary should include management buttons');
   assert.deepEqual(managedOrder.reply_markup.inline_keyboard.flat().map((button) => button.text), ['Safarni yakunlash', 'Buyurtmani bekor qilish', 'Aloqa ma’lumotlari']);

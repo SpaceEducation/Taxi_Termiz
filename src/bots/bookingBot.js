@@ -25,7 +25,7 @@ const phone = (value) => {
 const inline = (rows) => ({ reply_markup: { inline_keyboard: rows } });
 const button = (text, data) => ({ text: label(text), callback_data: data });
 const menu = (role, profile) => ({ reply_markup: { resize_keyboard: true, keyboard: role === 'driver'
-  ? (profile?.isActive ? [[{ text: '🔴 Ishni tugatish' }], [{ text: '⚙️ Profil sozlamalari' }, { text: '💰 Balans' }], [{ text: 'Faol buyurtmalar' }, { text: 'Buyurtmalar tarixi' }], [{ text: 'Yordam' }]] : [[{ text: '🟢 Ishni boshlash' }]])
+  ? (profile?.isActive ? [[{ text: '🔴 Ishni tugatish' }], [{ text: '🧭 Yo‘nalishim' }], [{ text: '⚙️ Profil sozlamalari' }, { text: '💰 Balans' }], [{ text: 'Faol buyurtmalar' }, { text: 'Buyurtmalar tarixi' }], [{ text: 'Yordam' }]] : [[{ text: '🟢 Ishni boshlash' }], [{ text: '🧭 Yo‘nalishim' }]])
   : [[{ text: 'Taksi chaqirish' }, { text: 'Buyurtmalarim' }], [{ text: 'Profilim' }, { text: 'Yordam' }]] } });
 const isId = (id) => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id);
 const fareText = (fare) => Number.isSafeInteger(fare) && fare >= 0 && fare <= 1000000000 ? `\nNarx: ${fare.toLocaleString('en-US')} so‘m` : '';
@@ -78,10 +78,33 @@ async function renderState(user, role, profile, requestedPage = 0) {
   let title;
   if (state.step === 'settings' && role === 'driver') {
     title = `Ism: ${plain(user.fullName)}\nTelefon: ${phone(user.phone)}\nAvtomobil: ${label(profile.carModel)} ${label(profile.carNumber)}${profile.carColor ? `\nRang: ${label(profile.carColor)}` : ''}\nSig‘im: ${profile.totalSeats ?? '—'}`;
-    rows.push([button('Yo‘nalishni o‘zgartirish', `${prefix}settingsRoute`)]);
+    rows.push([button('🧭 Yo‘nalishni tanlash / o‘zgartirish', `${prefix}settingsRoute`)]);
   } else if (state.step === 'choice') {
     title = 'Yo‘nalish tanlash usulini tanlang:';
-    rows.push([button('🇺🇿 O‘zbekiston bo‘ylab', `${prefix}nation`)], [button('Mavjud yo‘nalishlar', `${prefix}legacy`)]);
+    rows.push([button('🚕 Faol haydovchi yo‘nalishlari', `${prefix}activeTrips`)], [button('🇺🇿 Manzilni o‘zim tanlayman', `${prefix}nation`)], [button('Mavjud yo‘nalishlar', `${prefix}legacy`)]);
+  } else if (state.step === 'trips' && role === 'passenger') {
+    title = 'Faol haydovchilar bor yo‘nalishni tanlang (borish va qaytish alohida):';
+    const routes = await Route.find({ isActive: true, kind: 'point_to_point' }).sort({ name: 1 }).limit(100);
+    const routeIds = routes.map((route) => route._id);
+    const activeDrivers = routeIds.length
+      ? await Driver.find({ isActive: true, availableSeats: { $gte: 1 }, activeRoute: { $in: routeIds }, direction: { $in: ['forward', 'reverse'] } })
+      : [];
+    const directions = new Set();
+    for (const driver of activeDrivers) {
+      const routeId = String(driver.activeRoute?._id || driver.activeRoute);
+      const route = routes.find((item) => String(item._id) === routeId);
+      if (!route || route.orderedStops?.length !== 2) continue;
+      if (driver.direction === 'forward' && driver.fromStopIndex === 0 && driver.toStopIndex === 1) directions.add(`${routeId}:0:1`);
+      if (driver.direction === 'reverse' && driver.fromStopIndex === 1 && driver.toStopIndex === 0) directions.add(`${routeId}:1:0`);
+    }
+    for (const route of routes) {
+      const from = label(route.orderedStops?.[0]?.name).replace(/\s+\([^)]*\)$/, '');
+      const to = label(route.orderedStops?.[1]?.name).replace(/\s+\([^)]*\)$/, '');
+      for (const [fromStop, toStop, name] of [[0, 1, `${from} → ${to}`], [1, 0, `${to} → ${from}`]]) {
+        if (directions.has(`${route._id}:${fromStop}:${toStop}`)) rows.push([button(name, `${prefix}trip:${route._id}:${fromStop}:${toStop}`)]);
+      }
+    }
+    if (!rows.length) title = 'Hozircha faol haydovchisi bor yo‘nalish topilmadi. Keyinroq qayta urinib ko‘ring.';
   } else if (['originRegion', 'destRegion'].includes(state.step)) {
     title = state.step === 'originRegion' ? 'Qayerdan? Viloyatni tanlang:' : 'Qayerga? Viloyatni tanlang:';
     for (const region of regions) rows.push([button(region.name, `${prefix}region:${region.id}`)]);
@@ -211,7 +234,7 @@ async function showDriverRoute(user, profile) {
   const routeText = route
     ? `${routeName(route)}: ${label(route.orderedStops?.[profile.fromStopIndex]?.name)} → ${label(route.orderedStops?.[profile.toStopIndex]?.name)}${fareText(profile.fare)}${route.isActive ? '' : '\nYo‘nalish hozir mavjud emas.'}`
     : 'Yo‘nalish sozlanmagan yoki mavjud emas.';
-  await deliver('taxi', user.telegramId, `Yo‘nalishim: ${routeText}\nFaoliyat: ${profile.isActive ? 'faol' : 'to‘xtatilgan'}`, inline([[button('Yo‘nalishni o‘zgartirish', 'm:route')]]));
+  await deliver('taxi', user.telegramId, `Yo‘nalishim: ${routeText}\nFaoliyat: ${profile.isActive ? 'faol' : 'to‘xtatilgan'}`, inline([[button('🧭 Yo‘nalishni tanlash / o‘zgartirish', 'm:route')]]));
 }
 
 async function showDriverCar(user, profile) {
@@ -520,7 +543,7 @@ async function handleStateCallback(user, role, profile, parts, message) {
   if (action === 'back' && !state.orderId) {
     if (state.step === 'seats' && role === 'passenger' && state.seats) next.seats = undefined;
     else {
-      const previous = { route: 'choice', originRegion: 'choice', originPlace: 'originRegion', destRegion: 'originPlace', destPlace: 'destRegion', from: 'route', to: 'from', seats: state.nationwide ? 'destPlace' : 'to', fare: 'seats', review: 'fare', drivers: 'seats' };
+      const previous = { route: 'choice', trips: 'choice', originRegion: 'choice', originPlace: 'originRegion', destRegion: 'originPlace', destPlace: 'destRegion', from: 'route', to: 'from', seats: state.nationwide ? 'destPlace' : 'to', fare: 'seats', review: 'fare', drivers: 'seats' };
       if (!previous[state.step]) return false;
       next.step = previous[state.step];
       next.noRoute = false;
@@ -532,6 +555,15 @@ async function handleStateCallback(user, role, profile, parts, message) {
     next = { step: 'originRegion', nationwide: true };
   } else if (action === 'legacy' && state.step === 'choice') {
     next = { step: 'route' };
+  } else if (action === 'activeTrips' && state.step === 'choice' && role === 'passenger') {
+    next = { step: 'trips' };
+  } else if (action === 'trip' && state.step === 'trips' && role === 'passenger' && isId(value) && /^(?:0|1)$/.test(fare || '') && /^(?:0|1)$/.test(tag || '') && fare !== tag) {
+    const fromStop = Number(fare); const toStop = Number(tag);
+    const route = await Route.findOne({ _id: value, isActive: true, kind: 'point_to_point' });
+    const available = route?.orderedStops?.length === 2 && await Driver.exists({ isActive: true, availableSeats: { $gte: 1 }, activeRoute: value,
+      direction: fromStop === 0 ? 'forward' : 'reverse', fromStopIndex: fromStop, toStopIndex: toStop });
+    if (!available) return false;
+    next = { step: 'seats', routeId: route._id, fromStop, toStop };
   } else if (action === 'region' && ['originRegion', 'destRegion'].includes(state.step) && getRegion(value)) {
     if (state.step === 'originRegion') next = { step: 'originPlace', nationwide: true, originRegion: value };
     else next = { step: 'destPlace', nationwide: true, originRegion: state.originRegion, originPlace: state.originPlace, destRegion: value };
@@ -745,7 +777,7 @@ export async function handleBookingUpdate(update, role) {
   }
   if (text === 'Buyurtmalarim' || (role === 'driver' && text === 'Buyurtmalar tarixi')) return history(user, role, profile);
   if (role === 'driver' && text === 'Faol buyurtmalar') return history(user, role, profile, true);
-  if (role === 'driver' && text === 'Yo‘nalishim') return showDriverRoute(user, profile);
+  if (role === 'driver' && ['Yo‘nalishim', '🧭 Yo‘nalishim'].includes(text)) return showDriverRoute(user, profile);
   if (role === 'driver' && text === 'Avtomobilim') return showDriverCar(user, profile);
   if (role === 'driver' && ['Faollikni to‘xtatish', 'Ishni to‘xtatish', 'Ishni tugatish', '🔴 Ishni tugatish'].includes(text)) {
     if (user.botState?.step && !await clearState(user, user.botState)) return deliver(bot, user.telegramId, 'Sozlash holati o‘zgardi. Qayta urinib ko‘ring.', menu(role, profile));

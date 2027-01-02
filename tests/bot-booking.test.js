@@ -709,7 +709,47 @@ test('role menus expose required entries and passenger booking aliases start the
   user.role = 'driver'; user.botState = undefined;
   await handleBookingUpdate(message('/menu'), 'driver');
   const driverMenu = calls.at(-1).reply_markup.keyboard.flat().map((b) => b.text);
-  assert.deepEqual(driverMenu, ['🟢 Ishni boshlash']);
+  assert.deepEqual(driverMenu, ['🟢 Ishni boshlash', '🧭 Yo‘nalishim']);
+});
+
+test('passenger can choose an active point route in either direction from inline buttons', async (t) => {
+  const calls = mockTelegram(t);
+  const routeId = oid();
+  const route = { _id: routeId, name: 'point-route', kind: 'point_to_point', isActive: true,
+    orderedStops: [{ name: 'Toshkent (Toshkent)' }, { name: 'Termiz (Surxondaryo)' }] };
+  const user = { _id: oid(), telegramId: '44', role: 'passenger', fullName: 'Ali', phone: '+123456789', registration: { completed: true, step: 'complete' } };
+  const activeDrivers = [
+    { activeRoute: routeId, direction: 'forward', fromStopIndex: 0, toStopIndex: 1 },
+    { activeRoute: routeId, direction: 'reverse', fromStopIndex: 1, toStopIndex: 0 }
+  ];
+  t.mock.method(User, 'findOne', async () => snapshot(user));
+  t.mock.method(User, 'findOneAndUpdate', async (_filter, update) => {
+    user.botState = { ...update.$set.botState }; return snapshot(user);
+  });
+  t.mock.method(Passenger, 'findOne', async () => ({ _id: oid() }));
+  t.mock.method(Route, 'find', () => ({ sort: () => ({ limit: async () => [route] }) }));
+  t.mock.method(Route, 'findOne', async () => route);
+  t.mock.method(Route, 'findById', () => query(route));
+  t.mock.method(Driver, 'find', async () => activeDrivers);
+  t.mock.method(Driver, 'exists', () => query(true));
+
+  await handleBookingUpdate(message('Taksi chaqirish'), 'passenger');
+  const activeRoutesButton = calls.at(-1).reply_markup.inline_keyboard[0][0];
+  assert.match(activeRoutesButton.text, /Faol haydovchi yo‘nalishlari/);
+  await handleBookingUpdate(callback(activeRoutesButton.callback_data), 'passenger');
+  const tripMessage = calls.filter((call) => call.method === 'sendMessage').at(-1);
+  const tripButtons = tripMessage.reply_markup.inline_keyboard.flat().filter((item) => item.callback_data.includes(':trip:'));
+  assert.deepEqual(tripButtons.map((item) => item.text), [
+    'Toshkent → Termiz',
+    'Termiz → Toshkent'
+  ]);
+
+  await handleBookingUpdate(callback(tripButtons[1].callback_data), 'passenger');
+  assert.equal(user.botState.step, 'seats');
+  assert.equal(String(user.botState.routeId), routeId);
+  assert.equal(user.botState.fromStop, 1);
+  assert.equal(user.botState.toStop, 0);
+  assert.match(calls.filter((call) => call.method === 'sendMessage').at(-1).text, /Nechta o‘rin kerak/);
 });
 
 test('driver route and car views show saved information and guide safe reconfiguration', async (t) => {
